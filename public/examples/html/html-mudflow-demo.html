@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>简易泥石流高度场 Demo（WebGL2）</title>
+  <style>
+    html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: #0b1220; color: #fff; }
+    #wrap { position: relative; width: 100%; height: 100%; }
+    canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+    #ui {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      background: rgba(20, 24, 32, 0.85);
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      line-height: 1.6;
+      box-shadow: 0 8px 20px rgba(0,0,0,0.3);
+    }
+    #ui label { display: flex; align-items: center; gap: 6px; margin: 6px 0; }
+    #ui input[type=range] { width: 140px; }
+    #ui button { margin-top: 6px; padding: 6px 10px; border: 0; border-radius: 4px; background: #2d8cf0; color: #fff; cursor: pointer; }
+    #ui button:active { transform: translateY(1px); }
+    #hint { position: absolute; bottom: 10px; right: 10px; background: rgba(20,24,32,0.75); padding: 8px 10px; border-radius: 6px; font-size: 12px; color: #d4e3ff; }
+  </style>
+</head>
+<body>
+  <div id="wrap">
+    <canvas id="glcanvas"></canvas>
+    <div id="ui">
+      <div><strong>泥石流高度场 Demo</strong></div>
+      <label>重力 <input id="gravity" type="range" min="1" max="20" step="0.5" value="9.8"><span id="gravityVal">9.8</span></label>
+      <label>黏度 <input id="viscosity" type="range" min="0" max="0.8" step="0.02" value="0.2"><span id="viscosityVal">0.2</span></label>
+      <label>摩擦 <input id="friction" type="range" min="0" max="1.2" step="0.02" value="0.15"><span id="frictionVal">0.15</span></label>
+      <label>降水 <input id="rain" type="range" min="0" max="5" step="0.1" value="1.5"><span id="rainVal">1.5</span></label>
+      <button id="resetBtn">重置</button>
+    </div>
+    <div id="hint">左键拖动注水区域，右键或 Ctrl+左键拖动移除水；可调参数实时生效</div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('glcanvas');
+    const gl = canvas.getContext('webgl2', { antialias: false });
+    if (!gl) {
+      alert('需要 WebGL2 支持');
+    }
+
+    // 调整画布大小
+    function resize() {
+      const dpr = window.devicePixelRatio || 1;
+      const w = Math.floor(window.innerWidth * dpr);
+      const h = Math.floor(window.innerHeight * dpr);
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w; canvas.height = h;
+        gl.viewport(0, 0, w, h);
+      }
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // 扩展检查
+    if (!gl.getExtension('EXT_color_buffer_float')) {
+      alert('缺少 EXT_color_buffer_float 扩展，无法渲染浮点纹理');
+    }
+
+    // 工具函数
+    function createShader(type, src) {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        console.error(gl.getShaderInfoLog(sh));
+        throw new Error('Shader compile failed');
+      }
+      return sh;
+    }
+    function createProgram(vs, fs) {
+      const p = gl.createProgram();
+      gl.attachShader(p, createShader(gl.VERTEX_SHADER, vs));
+      gl.attachShader(p, createShader(gl.FRAGMENT_SHADER, fs));
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+        console.error(gl.getProgramInfoLog(p));
+        throw new Error('Program link failed');
+      }
+      return p;
+    }
+    function createTexture(w, h, data = null) {
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, data);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      return tex;
+    }
+    function createFBO(tex) {
+      const fbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      return fbo;
+    }
+
+    // 全屏三角形
+    const quad = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+      -1, -1,  3, -1,  -1, 3
+    ]), gl.STATIC_DRAW);
+
+    const vsQuad = `#version 300 es
+    in vec2 position;
+    out vec2 vUv;
+    void main() {
+      vUv = 0.5 * (position + 1.0);
+      gl_Position = vec4(position, 0.0, 1.0);
+    }`;
+
+    // 更新 pass：浅水动力 + 黏度 + 摩擦 + 简单雨
+    const fsUpdate = `#version 300 es
+    precision highp float;
+    uniform sampler2D uState;
+    uniform sampler2D uTerrain;
+    uniform vec2 uTexel;
+    uniform float uDt;
+    uniform float uGravity;
+    uniform float uViscosity;
+    uniform float uFriction;
+    uniform float uRain;
+    uniform vec2 uMouse;      // 注水中心 uv，-1 表示无
+    uniform float uBrush;     // 注水强度 (+加水, -抽水)
+    out vec4 outState;
+    in vec2 vUv;
+
+    void main() {
+      vec4 c = texture(uState, vUv);
+      vec4 l = texture(uState, vUv + vec2(-uTexel.x, 0.0));
+      vec4 r = texture(uState, vUv + vec2( uTexel.x, 0.0));
+      vec4 d = texture(uState, vUv + vec2(0.0, -uTexel.y));
+      vec4 u = texture(uState, vUv + vec2(0.0,  uTexel.y));
+
+      float h = c.r;
+      vec2 v = c.gw;
+      float z = texture(uTerrain, vUv).r;
+
+      // 简易坡度（用水深+地形高度作为面高）
+      float hc = h + z;
+      float hl = l.r + texture(uTerrain, vUv + vec2(-uTexel.x, 0.0)).r;
+      float hr = r.r + texture(uTerrain, vUv + vec2( uTexel.x, 0.0)).r;
+      float hd = d.r + texture(uTerrain, vUv + vec2(0.0, -uTexel.y)).r;
+      float hu = u.r + texture(uTerrain, vUv + vec2(0.0,  uTexel.y)).r;
+      vec2 slope = vec2(hr - hl, hu - hd) * 0.5;
+
+      // 动量：重力沿坡度 + 摩擦 + 黏度
+      v += (-uGravity * slope - uFriction * v) * uDt;
+      v *= (1.0 - uViscosity * uDt);
+
+      // 质量守恒（散度）
+      float fluxX = (r.g - l.g) * 0.5;
+      float fluxY = (u.w - d.w) * 0.5;
+      h -= (fluxX + fluxY) * uDt;
+
+      // 降水（全局）
+      h += uRain * uDt * 0.2;
+
+      // 鼠标注水/抽水
+      if (uMouse.x >= 0.0) {
+        float d2 = distance(vUv, uMouse);
+        float w = smoothstep(0.15, 0.0, d2);
+        h += uBrush * w * uDt;
+      }
+
+      h = max(h, 0.0);
+      outState = vec4(h, v.x, v.y, c.a);
+    }`;
+
+    // 渲染 pass：高度混合 + 水色
+    const fsRender = `#version 300 es
+    precision highp float;
+    uniform sampler2D uState;
+    uniform sampler2D uTerrain;
+    in vec2 vUv;
+    out vec4 outColor;
+    void main() {
+      float h = texture(uState, vUv).r;
+      float z = texture(uTerrain, vUv).r;
+      float shade = clamp(z * 0.5 + 0.5, 0.0, 1.0);
+      vec3 ground = mix(vec3(0.14,0.17,0.2), vec3(0.45,0.42,0.3), shade);
+      float a = clamp(h * 8.0, 0.0, 0.8);
+      vec3 water = mix(vec3(0.08,0.2,0.55), vec3(0.2,0.65,0.95), clamp(h*4.0,0.0,1.0));
+      outColor = vec4(mix(ground, water, a), 1.0);
+    }`;
+
+    const progUpdate = createProgram(vsQuad, fsUpdate);
+    const progRender = createProgram(vsQuad, fsRender);
+
+    // 属性绑定
+    const locPosUpdate = gl.getAttribLocation(progUpdate, 'position');
+    const locPosRender = gl.getAttribLocation(progRender, 'position');
+    gl.enableVertexAttribArray(locPosUpdate);
+    gl.enableVertexAttribArray(locPosRender);
+
+    // 高度图：这里用程序生成；实际使用时可替换成你从地形瓦片生成的高度纹理
+    function buildTerrain(w, h) {
+      const data = new Float32Array(w * h * 4);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const u = x / w, v = y / h;
+          const hill = Math.exp(-8.0 * ((u - 0.25) ** 2 + (v - 0.3) ** 2));
+          const ridge = 0.6 * Math.sin(u * 6.283) * Math.sin(v * 6.283);
+          const bowl = -0.5 * Math.exp(-10.0 * ((u - 0.65) ** 2 + (v - 0.7) ** 2));
+          const z = (hill + ridge + bowl) * 0.4;
+          data[(y * w + x) * 4] = z;
+        }
+      }
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, data);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      return tex;
+    }
+
+    // 分辨率可降采样以提高性能
+    const simScale = 0.5;
+    let simW = Math.max(256, Math.floor(canvas.width * simScale));
+    let simH = Math.max(256, Math.floor(canvas.height * simScale));
+
+    let texA, texB, fboA, fboB, terrainTex;
+    function initSim() {
+      simW = Math.max(256, Math.floor(canvas.width * simScale));
+      simH = Math.max(256, Math.floor(canvas.height * simScale));
+      texA = createTexture(simW, simH);
+      texB = createTexture(simW, simH);
+      fboA = createFBO(texA);
+      fboB = createFBO(texB);
+      terrainTex = buildTerrain(simW, simH);
+      // 清空状态
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fboA);
+      gl.viewport(0, 0, simW, simH);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fboB);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+    }
+    initSim();
+
+    // 鼠标注水
+    let brushUV = [-1, -1];
+    let brushSign = 0; // +1 加水，-1 抽水
+    let dragging = false;
+    canvas.addEventListener('pointerdown', e => {
+      dragging = true;
+      updateBrush(e);
+    });
+    canvas.addEventListener('pointerup', () => { dragging = false; brushUV = [-1, -1]; });
+    canvas.addEventListener('pointerleave', () => { dragging = false; brushUV = [-1, -1]; });
+    canvas.addEventListener('contextmenu', e => e.preventDefault());
+    canvas.addEventListener('pointermove', e => { if (dragging) updateBrush(e); });
+    function updateBrush(e) {
+      const rect = canvas.getBoundingClientRect();
+      brushUV = [(e.clientX - rect.left) / rect.width, 1.0 - (e.clientY - rect.top) / rect.height];
+      brushSign = e.buttons === 2 || e.ctrlKey ? -1 : 1;
+    }
+
+    // 参数 UI
+    const ids = ['gravity','viscosity','friction','rain'];
+    const params = {
+      gravity: 9.8,
+      viscosity: 0.2,
+      friction: 0.15,
+      rain: 1.5,
+    };
+    ids.forEach(id => {
+      const input = document.getElementById(id);
+      const label = document.getElementById(id + 'Val');
+      input.addEventListener('input', () => {
+        params[id] = parseFloat(input.value);
+        label.textContent = input.value;
+      });
+    });
+    document.getElementById('resetBtn').onclick = () => initSim();
+
+    // 绘制函数
+    function bindQuadAttrib(loc) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+      gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    }
+
+    let ping = texA, pong = texB, fboPing = fboA, fboPong = fboB;
+    function swap() {
+      [ping, pong] = [pong, ping];
+      [fboPing, fboPong] = [fboPong, fboPing];
+    }
+
+    function step(dt) {
+      gl.useProgram(progUpdate);
+      bindQuadAttrib(locPosUpdate);
+      gl.uniform1i(gl.getUniformLocation(progUpdate, 'uState'), 0);
+      gl.uniform1i(gl.getUniformLocation(progUpdate, 'uTerrain'), 1);
+      gl.uniform2f(gl.getUniformLocation(progUpdate, 'uTexel'), 1 / simW, 1 / simH);
+      gl.uniform1f(gl.getUniformLocation(progUpdate, 'uDt'), dt);
+      gl.uniform1f(gl.getUniformLocation(progUpdate, 'uGravity'), params.gravity);
+      gl.uniform1f(gl.getUniformLocation(progUpdate, 'uViscosity'), params.viscosity);
+      gl.uniform1f(gl.getUniformLocation(progUpdate, 'uFriction'), params.friction);
+      gl.uniform1f(gl.getUniformLocation(progUpdate, 'uRain'), params.rain);
+      gl.uniform2f(gl.getUniformLocation(progUpdate, 'uMouse'), brushUV[0], brushUV[1]);
+      gl.uniform1f(gl.getUniformLocation(progUpdate, 'uBrush'), brushSign * 2.5);
+
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, ping);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, terrainTex);
+
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fboPong);
+      gl.viewport(0, 0, simW, simH);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      swap();
+    }
+
+    function render() {
+      gl.useProgram(progRender);
+      bindQuadAttrib(locPosRender);
+      gl.uniform1i(gl.getUniformLocation(progRender, 'uState'), 0);
+      gl.uniform1i(gl.getUniformLocation(progRender, 'uTerrain'), 1);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, ping);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, terrainTex);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+
+    let last = performance.now();
+    function loop(now) {
+      const dt = Math.min(0.033, (now - last) / 1000);
+      last = now;
+      step(dt);
+      render();
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

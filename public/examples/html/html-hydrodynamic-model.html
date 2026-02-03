@@ -1,0 +1,694 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>水动力模型可视化 Demo - Cesium</title>
+  <style>
+    body, html {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: Arial, sans-serif;
+      overflow: hidden;
+    }
+    
+    .cesium-container {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    #fileInput {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      z-index: 1000;
+      background: white;
+      padding: 10px;
+      border-radius: 4px;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.2);
+    }
+
+    #status {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      z-index: 1000;
+      background: rgba(0,0,0,0.7);
+      color: white;
+      padding: 10px;
+      border-radius: 4px;
+      font-size: 12px;
+      max-width: 300px;
+    }
+  </style>
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+  <script src="https://cdn.bootcdn.net/ajax/libs/dat-gui/0.7.9/dat.gui.min.js"></script>
+  <!-- 引入 shapefile.js 用于解析 SHP 文件（可选，如果失败可以使用 GeoJSON 替代） -->
+  <script src="https://unpkg.com/shapefile@0.6.6/dist/shapefile.js" onerror="console.warn('shapefile.js 加载失败，请使用 GeoJSON 格式')"></script>
+  <!-- 引入 turf.js 用于地理空间分析 -->
+  <script src="https://unpkg.com/@turf/turf@6.5.0/turf.min.js"></script>
+</head>
+<body>
+  <div id="cesiumContainer" class="cesium-container"></div>
+  
+  <div id="fileInput">
+    <div>
+      <label>SHP/GeoJSON 文件:</label>
+      <input type="file" id="shpFile" accept=".shp,.geojson,.json" />
+    </div>
+    <div style="margin-top: 10px;">
+      <label>DAT 文件（.dat）:</label>
+      <input type="file" id="datFile" accept=".dat" />
+    </div>
+    <div style="margin-top: 10px;">
+      <button id="loadLocalData">加载示例数据</button>
+    </div>
+    <div style="margin-top: 10px; font-size: 11px; color: #666;">
+      <div>提示：</div>
+      <div>• SHP 文件需要 .shp, .shx, .dbf 文件</div>
+      <div>• 或使用 QGIS 导出为 GeoJSON</div>
+      <div>• DAT 格式：每行 经度 纬度 数值</div>
+    </div>
+  </div>
+
+  <div id="status">准备就绪</div>
+
+  <script>
+    // 配置 Cesium Ion Token
+    Cesium.Ion.defaultAccessToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJqdGkiOiI2NjAxOWQ5Zi1lM2I2LTRlNjItYmRiYi1lZmZiNTQ2ZmU3ZTEiLCJpZCI6MTc5MTY0LCJpYXQiOjE3MDAyNzkwMDV9.Y0a7wQVdvQiKC3lmiE_B3_VsnotvGKYb-3BBxrVFm9o";
+
+    // 初始化 Cesium Viewer
+    const viewer = new Cesium.Viewer('cesiumContainer', {
+    //   terrainProvider: Cesium.createWorldTerrain(),
+      baseLayerPicker: false,
+      geocoder: false,
+      homeButton: true,
+      sceneModePicker: true,
+      navigationHelpButton: false,
+      animation: false,
+      timeline: false
+    });
+
+    // 加载地形
+    Cesium.createWorldTerrainAsync({
+      requestWaterMask: false,
+      requestVertexNormals: true,
+    }).then(function(terrainProvider) {
+        viewer.terrainProvider = terrainProvider;
+        // 定位角度
+        viewer.camera.setView({
+            destination: { x: -2643876.169854675, y: 4877879.6279488, z: 3150617.804526175 },
+            orientation: {
+                heading: 1.1274443934024116,
+                pitch: -0.49088299329898044,
+                roll: 6.283077090617461,
+            }
+        });
+    });
+
+    // 控制参数
+    const viewModel = {
+      showSHP: true,
+      showDAT: true,
+      shpColor: '#00FF00',
+      shpOpacity: 0.7,
+      shpStrokeWidth: 2,
+      datOpacity: 0.8,
+      datMinValue: 0,
+      datMaxValue: 100,
+      colorScheme: 'blue-red', // blue-red, rainbow, heatmap
+      gridHeight: 0,  // 网格高度偏移
+      showIsoLines: true,
+      isoLineLevels: 10
+    };
+
+    // 数据存储
+    let shpDataSource = null;
+    let datGridData = null;
+    let datEntities = [];
+    let isoLineEntities = [];
+
+    // 更新状态显示
+    function updateStatus(message, type = 'info') {
+      const statusEl = document.getElementById('status');
+      statusEl.textContent = message;
+      statusEl.style.color = type === 'error' ? '#ff6b6b' : type === 'success' ? '#51cf66' : 'white';
+    }
+
+    // 颜色映射函数
+    function getColorByValue(value, min, max, scheme = 'blue-red') {
+      const normalized = Math.max(0, Math.min(1, (value - min) / (max - min)));
+      
+      switch (scheme) {
+        case 'rainbow':
+          // 彩虹色：蓝色 -> 青色 -> 绿色 -> 黄色 -> 红色
+          if (normalized < 0.25) {
+            const t = normalized / 0.25;
+            return Cesium.Color.fromHsl(0.6 - t * 0.3, 1.0, 0.5, viewModel.datOpacity);
+          } else if (normalized < 0.5) {
+            const t = (normalized - 0.25) / 0.25;
+            return Cesium.Color.fromHsl(0.3 - t * 0.3, 1.0, 0.5, viewModel.datOpacity);
+          } else if (normalized < 0.75) {
+            const t = (normalized - 0.5) / 0.25;
+            return Cesium.Color.fromHsl(0.0, 1.0, 0.5 - t * 0.2, viewModel.datOpacity);
+          } else {
+            const t = (normalized - 0.75) / 0.25;
+            return Cesium.Color.fromHsl(0.0, 1.0 - t * 0.5, 0.3 + t * 0.2, viewModel.datOpacity);
+          }
+        case 'heatmap':
+          // 热力图：黑色 -> 蓝色 -> 青色 -> 黄色 -> 红色 -> 白色
+          return Cesium.Color.fromHsl(
+            (1 - normalized) * 0.7,
+            1.0,
+            normalized * 0.5 + 0.3,
+            viewModel.datOpacity
+          );
+        case 'blue-red':
+        default:
+          // 蓝到红：蓝色 -> 白色 -> 红色
+          if (normalized < 0.5) {
+            const t = normalized / 0.5;
+            return Cesium.Color.lerp(
+              Cesium.Color.BLUE.withAlpha(viewModel.datOpacity),
+              Cesium.Color.WHITE.withAlpha(viewModel.datOpacity),
+              t,
+              new Cesium.Color()
+            );
+          } else {
+            const t = (normalized - 0.5) / 0.5;
+            return Cesium.Color.lerp(
+              Cesium.Color.WHITE.withAlpha(viewModel.datOpacity),
+              Cesium.Color.RED.withAlpha(viewModel.datOpacity),
+              t,
+              new Cesium.Color()
+            );
+          }
+      }
+    }
+
+    // 加载 SHP 文件（支持从 URL 或 File 对象加载）
+    async function loadSHPFile(fileOrUrl) {
+      try {
+        updateStatus('正在加载 SHP 文件...', 'info');
+        
+        let arrayBuffer;
+        if (fileOrUrl instanceof File) {
+          arrayBuffer = await fileOrUrl.arrayBuffer();
+        } else {
+          // 如果是 URL，先获取文件名，然后尝试加载相关文件
+          const response = await fetch(fileOrUrl);
+          arrayBuffer = await response.arrayBuffer();
+        }
+        
+        let geoJson;
+        
+        // 尝试使用 shapefile.js 解析
+        try {
+          if (typeof shapefile !== 'undefined' && shapefile.open) {
+            const source = await shapefile.open(arrayBuffer);
+            const collection = await source.read();
+            
+            geoJson = {
+              type: 'FeatureCollection',
+              features: []
+            };
+
+            // 读取所有要素
+            let result = collection;
+            while (!result.done) {
+              if (result.value) {
+                geoJson.features.push(result.value);
+              }
+              result = await source.read();
+            }
+          } else {
+            throw new Error('shapefile.js 未加载');
+          }
+        } catch (shpError) {
+          // 如果 shapefile.js 不可用，提示用户先转换为 GeoJSON
+          throw new Error('SHP 文件解析失败。建议：1) 确保 shapefile.js 库已加载；2) 或使用 QGIS 将 SHP 文件导出为 GeoJSON 格式后加载');
+        }
+
+        // 加载到 Cesium
+        if (shpDataSource) {
+          viewer.dataSources.remove(shpDataSource);
+        }
+
+        shpDataSource = await Cesium.GeoJsonDataSource.load(geoJson, {
+          stroke: Cesium.Color.fromCssColorString(viewModel.shpColor),
+          fill: Cesium.Color.fromCssColorString(viewModel.shpColor).withAlpha(viewModel.shpOpacity),
+          strokeWidth: viewModel.shpStrokeWidth,
+          clampToGround: true
+        });
+
+        viewer.dataSources.add(shpDataSource);
+        
+        // 缩放到数据范围
+        viewer.flyTo(shpDataSource);
+        
+        updateStatus(`SHP 文件加载成功: ${geoJson.features.length} 个要素`, 'success');
+        return geoJson;
+      } catch (error) {
+        console.error('加载 SHP 文件失败:', error);
+        updateStatus('SHP 文件加载失败: ' + error.message, 'error');
+        throw error;
+      }
+    }
+
+    // 加载 GeoJSON 文件（作为 SHP 的替代方案）
+    async function loadGeoJSONFile(file) {
+      try {
+        updateStatus('正在加载 GeoJSON 文件...', 'info');
+        const text = await file.text();
+        const geoJson = JSON.parse(text);
+
+        if (shpDataSource) {
+          viewer.dataSources.remove(shpDataSource);
+        }
+
+        shpDataSource = await Cesium.GeoJsonDataSource.load(geoJson, {
+          stroke: Cesium.Color.fromCssColorString(viewModel.shpColor),
+          fill: Cesium.Color.fromCssColorString(viewModel.shpColor).withAlpha(viewModel.shpOpacity),
+          strokeWidth: viewModel.shpStrokeWidth,
+          clampToGround: true
+        });
+
+        viewer.dataSources.add(shpDataSource);
+        viewer.flyTo(shpDataSource);
+        
+        updateStatus(`GeoJSON 文件加载成功`, 'success');
+        return geoJson;
+      } catch (error) {
+        console.error('加载 GeoJSON 文件失败:', error);
+        updateStatus('GeoJSON 文件加载失败: ' + error.message, 'error');
+        throw error;
+      }
+    }
+
+    // 解析 DAT 文件（假设是网格数据格式）
+    // DAT 文件格式可能因不同软件而异，这里提供一个通用的解析示例
+    async function parseDATFile(file) {
+      try {
+        updateStatus('正在解析 DAT 文件...', 'info');
+        
+        const text = await file.text();
+        const lines = text.split('\n').filter(line => line.trim() !== '');
+        
+        // 尝试解析常见的网格数据格式
+        // 格式1: 每行包含 lon, lat, value
+        // 格式2: 网格矩阵格式
+        const gridData = {
+          points: [],
+          bounds: {
+            minLon: Infinity,
+            maxLon: -Infinity,
+            minLat: Infinity,
+            maxLat: -Infinity
+          },
+          values: []
+        };
+
+        let isHeader = true;
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i].trim();
+          if (!line || line.startsWith('#') || line.startsWith('//')) continue;
+          
+          // 尝试解析为数值
+          const parts = line.split(/\s+/).filter(p => p !== '');
+          if (parts.length >= 3) {
+            const lon = parseFloat(parts[0]);
+            const lat = parseFloat(parts[1]);
+            const value = parseFloat(parts[2]);
+            
+            if (!isNaN(lon) && !isNaN(lat) && !isNaN(value)) {
+              gridData.points.push({ lon, lat, value });
+              gridData.values.push(value);
+              gridData.bounds.minLon = Math.min(gridData.bounds.minLon, lon);
+              gridData.bounds.maxLon = Math.max(gridData.bounds.maxLon, lon);
+              gridData.bounds.minLat = Math.min(gridData.bounds.minLat, lat);
+              gridData.bounds.maxLat = Math.max(gridData.bounds.maxLat, lat);
+            }
+          }
+        }
+
+        if (gridData.points.length === 0) {
+          throw new Error('无法解析 DAT 文件，请确保文件格式为：每行包含 经度 纬度 数值');
+        }
+
+        // 计算值的范围
+        gridData.minValue = Math.min(...gridData.values);
+        gridData.maxValue = Math.max(...gridData.values);
+        
+        // 更新控制参数
+        viewModel.datMinValue = Math.floor(gridData.minValue);
+        viewModel.datMaxValue = Math.ceil(gridData.maxValue);
+        
+        updateStatus(`DAT 文件解析成功: ${gridData.points.length} 个数据点`, 'success');
+        return gridData;
+      } catch (error) {
+        console.error('解析 DAT 文件失败:', error);
+        updateStatus('DAT 文件解析失败: ' + error.message, 'error');
+        throw error;
+      }
+    }
+
+    // 可视化 DAT 网格数据
+    function visualizeDATData(gridData) {
+      // 清除之前的实体
+      clearDATEntities();
+
+      if (!viewModel.showDAT) return;
+
+      updateStatus('正在生成可视化...', 'info');
+
+      const minValue = viewModel.datMinValue;
+      const maxValue = viewModel.datMaxValue;
+      
+      // 创建插值网格
+      const points = gridData.points.map(p => ({
+        type: 'Feature',
+        geometry: {
+          type: 'Point',
+          coordinates: [p.lon, p.lat]
+        },
+        properties: {
+          value: p.value
+        }
+      }));
+
+      // 使用 turf.js 进行插值
+      const cellSize = 0.01; // 网格大小（度）
+      const interpolatedGrid = turf.interpolate(
+        turf.featureCollection(points),
+        cellSize,
+        {
+          gridType: 'points',
+          property: 'value',
+          units: 'degrees',
+          weight: 4
+        }
+      );
+
+      // 为每个网格点创建实体
+      interpolatedGrid.features.forEach(feature => {
+        const [lon, lat] = feature.geometry.coordinates;
+        const value = feature.properties.value || feature.properties.average;
+        
+        if (value === undefined || isNaN(value)) return;
+
+        const color = getColorByValue(value, minValue, maxValue, viewModel.colorScheme);
+        
+        // 创建矩形表示网格单元
+        const entity = viewer.entities.add({
+          position: Cesium.Cartesian3.fromDegrees(lon, lat),
+          rectangle: {
+            coordinates: Cesium.Rectangle.fromDegrees(
+              lon - cellSize / 2,
+              lat - cellSize / 2,
+              lon + cellSize / 2,
+              lat + cellSize / 2
+            ),
+            material: color,
+            height: viewModel.gridHeight,
+            extrudedHeight: viewModel.gridHeight,
+            outline: false
+          }
+        });
+
+        datEntities.push(entity);
+      });
+
+      // 生成等值线
+      if (viewModel.showIsoLines && typeof turf !== 'undefined') {
+        generateIsoLines(interpolatedGrid, minValue, maxValue);
+      }
+
+      updateStatus(`可视化完成: ${datEntities.length} 个网格单元`, 'success');
+    }
+
+    // 生成等值线
+    function generateIsoLines(gridData, minValue, maxValue) {
+      clearIsoLines();
+
+      const levels = viewModel.isoLineLevels;
+      const step = (maxValue - minValue) / (levels + 1);
+
+      for (let i = 1; i <= levels; i++) {
+        const contourValue = minValue + step * i;
+        
+        try {
+          // 使用 turf.isolines 生成等值线
+          const isolines = turf.isolines(
+            gridData,
+            contourValue,
+            { zProperty: 'value' }
+          );
+
+          isolines.features.forEach((feature, idx) => {
+            const coordinates = feature.geometry.coordinates;
+            const positions = coordinates.map(coord => 
+              Cesium.Cartesian3.fromDegrees(coord[0], coord[1], viewModel.gridHeight)
+            );
+
+            // 计算等值线中点位置（用于放置标签）
+            const midIndex = Math.floor(positions.length / 2);
+            const midPosition = positions[midIndex];
+
+            const entity = viewer.entities.add({
+              polyline: {
+                positions: positions,
+                width: 2,
+                material: Cesium.Color.YELLOW.withAlpha(0.8),
+                clampToGround: false,
+                height: viewModel.gridHeight
+              },
+              position: midPosition,
+              label: {
+                text: contourValue.toFixed(1),
+                font: '12px Arial',
+                fillColor: Cesium.Color.WHITE,
+                outlineColor: Cesium.Color.BLACK,
+                outlineWidth: 2,
+                style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+                verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+                pixelOffset: new Cesium.Cartesian2(0, -10),
+                show: true
+              }
+            });
+
+            isoLineEntities.push(entity);
+          });
+        } catch (error) {
+          console.warn(`生成等值线失败 (level ${contourValue}):`, error);
+        }
+      }
+    }
+
+    // 清除 SHP 数据
+    function clearSHPData() {
+      if (shpDataSource) {
+        viewer.dataSources.remove(shpDataSource);
+        shpDataSource = null;
+      }
+    }
+
+    // 清除 DAT 实体
+    function clearDATEntities() {
+      datEntities.forEach(entity => viewer.entities.remove(entity));
+      datEntities = [];
+      clearIsoLines();
+    }
+
+    // 清除等值线
+    function clearIsoLines() {
+      isoLineEntities.forEach(entity => viewer.entities.remove(entity));
+      isoLineEntities = [];
+    }
+
+    // 应用 SHP 设置
+    function applySHPSettings() {
+      if (shpDataSource) {
+        shpDataSource.show = viewModel.showSHP;
+        
+        // 更新样式
+        shpDataSource.entities.values.forEach(entity => {
+          if (entity.polygon) {
+            entity.polygon.material = Cesium.Color.fromCssColorString(viewModel.shpColor).withAlpha(viewModel.shpOpacity);
+            entity.polygon.outlineColor = Cesium.Color.fromCssColorString(viewModel.shpColor);
+            entity.polygon.outlineWidth = viewModel.shpStrokeWidth;
+          } else if (entity.polyline) {
+            entity.polyline.material = Cesium.Color.fromCssColorString(viewModel.shpColor);
+            entity.polyline.width = viewModel.shpStrokeWidth;
+          }
+        });
+      }
+    }
+
+    // 应用 DAT 设置
+    function applyDATSettings() {
+      if (datGridData) {
+        clearDATEntities();
+        visualizeDATData(datGridData);
+      }
+    }
+
+    // 文件输入事件处理
+    document.getElementById('shpFile').addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (file) {
+        try {
+          const fileName = file.name.toLowerCase();
+          if (fileName.endsWith('.geojson') || fileName.endsWith('.json')) {
+            await loadGeoJSONFile(file);
+          } else if (fileName.endsWith('.shp')) {
+            await loadSHPFile(file);
+          } else {
+            updateStatus('不支持的文件格式，请使用 .shp 或 .geojson 文件', 'error');
+          }
+        } catch (error) {
+          console.error(error);
+        }
+      }
+    });
+
+    document.getElementById('datFile').addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (file) {
+        try {
+          datGridData = await parseDATFile(file);
+          visualizeDATData(datGridData);
+        } catch (error) {
+          console.error(error);
+        }
+      }
+    });
+
+    // 加载本地数据示例
+    document.getElementById('loadLocalData').addEventListener('click', async () => {
+      try {
+        updateStatus('正在加载示例数据...', 'info');
+        
+        // 加载 SHP 文件（如果存在）
+        const shpUrl = '/data/22.shp';
+        try {
+          const shpResponse = await fetch(shpUrl);
+          if (shpResponse.ok) {
+            const shpBlob = await shpResponse.blob();
+            await loadSHPFile(new File([shpBlob], '22.shp'));
+          }
+        } catch (error) {
+          console.warn('无法加载示例 SHP 文件:', error);
+        }
+
+        // 生成示例 DAT 数据（模拟水动力模型数据）
+        const centerLon = 116.4;
+        const centerLat = 39.9;
+        const range = 1.0;
+        const gridSize = 0.05;
+        
+        const sampleGridData = {
+          points: [],
+          bounds: {
+            minLon: centerLon - range,
+            maxLon: centerLon + range,
+            minLat: centerLat - range,
+            maxLat: centerLat + range
+          },
+          values: []
+        };
+
+        // 生成网格数据
+        for (let lon = centerLon - range; lon <= centerLon + range; lon += gridSize) {
+          for (let lat = centerLat - range; lat <= centerLat + range; lat += gridSize) {
+            // 模拟流速或水位值（使用正弦波函数生成平滑变化）
+            const distance = Math.sqrt(
+              Math.pow((lon - centerLon) / range, 2) + 
+              Math.pow((lat - centerLat) / range, 2)
+            );
+            const value = 50 + 30 * Math.sin(distance * Math.PI * 2) * (1 - distance);
+            
+            sampleGridData.points.push({ lon, lat, value });
+            sampleGridData.values.push(value);
+          }
+        }
+
+        sampleGridData.minValue = Math.min(...sampleGridData.values);
+        sampleGridData.maxValue = Math.max(...sampleGridData.values);
+        viewModel.datMinValue = Math.floor(sampleGridData.minValue);
+        viewModel.datMaxValue = Math.ceil(sampleGridData.maxValue);
+
+        datGridData = sampleGridData;
+        visualizeDATData(datGridData);
+
+        // 缩放到数据范围
+        viewer.camera.flyTo({
+          destination: Cesium.Rectangle.fromDegrees(
+            sampleGridData.bounds.minLon - 0.1,
+            sampleGridData.bounds.minLat - 0.1,
+            sampleGridData.bounds.maxLon + 0.1,
+            sampleGridData.bounds.maxLat + 0.1
+          )
+        });
+
+        updateStatus('示例数据加载完成', 'success');
+      } catch (error) {
+        console.error('加载示例数据失败:', error);
+        updateStatus('加载示例数据失败: ' + error.message, 'error');
+      }
+    });
+
+    // 创建 dat.gui 控制面板
+    const gui = new dat.GUI({ autoPlace: true });
+    gui.domElement.style.position = 'absolute';
+    gui.domElement.style.top = '10px';
+    gui.domElement.style.right = '10px';
+    gui.domElement.style.zIndex = '1000';
+
+    // SHP 控制
+    const shpFolder = gui.addFolder('SHP 矢量数据');
+    shpFolder.add(viewModel, 'showSHP').name('显示 SHP').onChange(applySHPSettings);
+    shpFolder.addColor(viewModel, 'shpColor').name('颜色').onChange(applySHPSettings);
+    shpFolder.add(viewModel, 'shpOpacity', 0, 1).name('透明度').onChange(applySHPSettings);
+    shpFolder.add(viewModel, 'shpStrokeWidth', 1, 10).name('线宽').onChange(applySHPSettings);
+    shpFolder.open();
+
+    // DAT 控制
+    const datFolder = gui.addFolder('DAT 网格数据');
+    datFolder.add(viewModel, 'showDAT').name('显示 DAT').onChange(applyDATSettings);
+    datFolder.add(viewModel, 'datOpacity', 0, 1).name('透明度').onChange(applyDATSettings);
+    datFolder.add(viewModel, 'datMinValue').name('最小值').onChange(applyDATSettings);
+    datFolder.add(viewModel, 'datMaxValue').name('最大值').onChange(applyDATSettings);
+    datFolder.add(viewModel, 'gridHeight', 0, 1000).name('高度偏移(m)').onChange(applyDATSettings);
+    datFolder.add(viewModel, 'colorScheme', ['blue-red', 'rainbow', 'heatmap']).name('配色方案').onChange(applyDATSettings);
+    datFolder.add(viewModel, 'showIsoLines').name('显示等值线').onChange(() => {
+      if (!viewModel.showIsoLines) {
+        clearIsoLines();
+      } else if (datGridData) {
+        applyDATSettings();
+      }
+    });
+    datFolder.add(viewModel, 'isoLineLevels', 5, 20).name('等值线数量').onChange(() => {
+      if (datGridData) {
+        applyDATSettings();
+      }
+    });
+    datFolder.open();
+
+    // 设置初始相机位置
+    viewer.camera.setView({
+      destination: Cesium.Cartesian3.fromDegrees(116.3974, 39.9093, 50000),
+      orientation: {
+        heading: Cesium.Math.toRadians(0.0),
+        pitch: Cesium.Math.toRadians(-45.0),
+        roll: 0.0
+      }
+    });
+
+    updateStatus('准备就绪 - 请上传 SHP 和 DAT 文件', 'success');
+  </script>
+</body>
+</html>
+

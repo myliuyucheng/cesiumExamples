@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cesium HTML 示例</title>
+  <style>
+    body, html {
+      margin: 0;
+      padding: 0px;
+      height: 100%;
+      font-family: Arial, sans-serif;
+    }
+    
+    .cesium-container {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+  </style>
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+</head>
+<body>
+    <div id="cesiumContainer" class="cesium-container"></div>
+  <script>
+    // 初始化 Cesium Viewer
+    const viewer = new Cesium.Viewer('cesiumContainer', {
+      terrainProvider: new Cesium.EllipsoidTerrainProvider(),
+      geocoder: false,
+      homeButton: false,
+      infoBox: false,
+      sceneModePicker: false,
+      selectionIndicator: false,
+      navigationHelpButton: false,
+    });
+
+    
+
+    // 加载地形
+    Cesium.createWorldTerrainAsync({
+      requestWaterMask: false,
+      requestVertexNormals: true,
+    }).then(function(terrainProvider) {
+        viewer.terrainProvider = terrainProvider;
+        // 定位角度
+        viewer.camera.setView({
+            destination: { x: -2643876.169854675, y: 4877879.6279488, z: 3150617.804526175 },
+            orientation: {
+                heading: 1.1274443934024116,
+                pitch: -0.49088299329898044,
+                roll: 6.283077090617461,
+            }
+        });
+    });
+
+  </script>
+</body>
+</html>
+

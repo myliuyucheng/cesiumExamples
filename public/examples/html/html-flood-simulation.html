@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cesium + Heatmap.js 洪水模拟</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+    }
+
+    #heatmap {
+      width: 500px;
+      height: 500px;
+      position: absolute;
+      left: -9999px;
+      top: -9999px;
+      visibility: hidden;
+    }
+
+    #cesium-container,
+    .container-integrate {
+      position: fixed;
+      top: 0;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    #cesium-container>canvas {
+      position: absolute;
+      top: 0;
+      left: 0;
+    }
+
+  </style>
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.120/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/heatmap.js@2.0.5/build/heatmap.min.js"></script>
+  <!-- <script src="https://unpkg.com/heatmap.js@2.0.5/build/heatmap.min.js"></script> -->
+  <script src="https://cdn.jsdelivr.net/npm/dat.gui@0.7.9/build/dat.gui.min.js"></script>
+</head>
+<body>
+  <div class="container-integrate">
+    <div id="cesium-container"></div>
+    <div id="heatmap"></div>
+  </div>
+
+  <script>
+    // 等待所有库加载完成
+    function initFloodSimulation() {
+      // 检查必要的库是否已加载
+      if (typeof Cesium === 'undefined') {
+        console.error('Cesium is not loaded');
+        return;
+      }
+      
+      if (typeof h337 === 'undefined') {
+        console.error('heatmap.js (h337) is not loaded. Retrying in 100ms...');
+        setTimeout(initFloodSimulation, 100);
+        return;
+      }
+
+      if (typeof dat === 'undefined') {
+        console.error('dat.gui is not loaded');
+        return;
+      }
+
+    // 初始化 Cesium Viewer
+    const viewer = new Cesium.Viewer('cesium-container', {
+      geocoder: false,
+      homeButton: false,
+      infoBox: false,
+      sceneModePicker: false,
+      selectionIndicator: false,
+      navigationHelpButton: false,
+      timeline: false,
+      animation: false
+    });
+
+    // 加载地形
+    Cesium.createWorldTerrainAsync({
+      requestWaterMask: false,
+      requestVertexNormals: true,
+    }).then(function(terrainProvider) {
+        viewer.terrainProvider = terrainProvider;
+        
+    });
+
+    // 热力图尺寸
+    const width = 500;
+    const height = 500;
+
+    // 热力图覆盖的地理范围（矩形区域经纬度边界）
+    // 示例区域：北京附近的一个小区域
+    const latMin = 39.90;
+    const lonMin = 116.40;
+    const latMax = 39.92;
+    const lonMax = 116.42;
+
+    // 生成模拟洪水数据
+    // 模拟一条河流，洪水从中心点向四周扩散
+    function generateFloodData() {
+      const dataRaw = [];
+      const totalFrames = 48; // 总帧数
+      const centerLon = (lonMin + lonMax) / 2;
+      const centerLat = (latMin + latMax) / 2;
+      
+      // 生成更密集的监测点网格（模拟河流区域）
+      const points = [];
+      const gridSize = 8; // 8x8网格 = 64个点
+      const gridSpacing = 0.002; // 网格间距
+      const startLon = centerLon - (gridSize - 1) * gridSpacing / 2;
+      const startLat = centerLat - (gridSize - 1) * gridSpacing / 2;
+      
+      for (let i = 0; i < gridSize; i++) {
+        for (let j = 0; j < gridSize; j++) {
+          const lon = startLon + i * gridSpacing;
+          const lat = startLat + j * gridSpacing;
+          // 确保点在范围内
+          if (lon >= lonMin && lon <= lonMax && lat >= latMin && lat <= latMax) {
+            points.push({ lon, lat });
+          }
+        }
+      }
+
+      // 生成每一帧的数据
+      for (let frame = 0; frame < totalFrames; frame++) {
+        const frameData = [];
+        const progress = frame / totalFrames; // 0 到 1
+        const maxDist = 0.008; // 最大扩散距离
+        
+        points.forEach((point) => {
+          // 计算该点到中心的距离
+          const distFromCenter = Math.sqrt(
+            Math.pow(point.lon - centerLon, 2) + 
+            Math.pow(point.lat - centerLat, 2)
+          );
+          
+          // 洪水从中心向外扩散
+          const floodRadius = progress * maxDist;
+          
+          let value = 0;
+          if (distFromCenter <= floodRadius) {
+            // 使用平滑的衰减函数
+            const depthRatio = 1 - (distFromCenter / floodRadius);
+            // 使用平方函数使中心区域水位更高
+            const smoothDepth = Math.pow(depthRatio, 1.5);
+            value = Math.floor(smoothDepth * 100); // 0-100的水位值
+            
+            // 添加轻微的随机波动，模拟真实水流
+            const noise = (Math.random() - 0.5) * 3;
+            value = Math.max(0, Math.min(100, value + noise));
+          }
+          
+          frameData.push({
+            lon: point.lon,
+            lat: point.lat,
+            value: value
+          });
+        });
+        
+        dataRaw.push(frameData);
+      }
+      
+      return dataRaw;
+    }
+
+    // 生成洪水数据
+    const dataRaw = generateFloodData();
+
+    // 动态帧控制变量
+    let currentFrame = 0;
+    const totalFrames = dataRaw.length;
+    let heatmapInstance;
+    let animationInterval = null;
+    
+    // 控制参数模型（用于dat.gui）
+    const viewModel = {
+      isPlaying: true,
+      animationSpeed: 100,  // 毫秒
+      currentFrame: 0,
+      totalFrames: totalFrames,
+      heatmapRadius: 40,
+      heatmapBlur: 0.85,
+      maxOpacity: 0.9,
+      minOpacity: 0.2,
+      showBorder: true,
+      showMarkers: true,
+      reset: function() {
+        setFrame(0);
+      },
+      togglePlay: function() {
+        viewModel.isPlaying = !viewModel.isPlaying;
+        if (viewModel.isPlaying) {
+          startAnimation();
+        } else {
+          stopAnimation();
+        }
+      }
+    };
+
+    // 坐标归一化函数
+    function normalizeCoordinates(lon, lat) {
+      const x = Math.floor((lon - lonMin) / (lonMax - lonMin) * width);
+      const y = Math.floor((latMax - lat) / (latMax - latMin) * height);
+      return { x, y };
+    }
+
+    // 获取材质（生成热力图）
+    function getMaterial(frameIndex) {
+      const points = [];
+      let max = 1; // 最小值为1，避免除零错误
+
+      const frameData = dataRaw[frameIndex];
+
+      for (let i = 0; i < frameData.length; i++) {
+        const dataItem = frameData[i];
+        // 坐标归一化：将地理坐标系转为热力图坐标
+        const normalized = normalizeCoordinates(dataItem.lon, dataItem.lat);
+        const value = Math.max(0, Math.floor(dataItem.value));
+        const point = {
+          x: normalized.x,
+          y: normalized.y,
+          value: value
+        };
+        max = Math.max(max, value);
+        points.push(point);
+      }
+
+      // 检查 heatmap.js 是否已加载
+      if (typeof h337 === 'undefined') {
+        console.error('heatmap.js (h337) is not loaded. Please check the CDN link.');
+        // 返回一个空白canvas作为fallback
+        const fallbackCanvas = document.createElement('canvas');
+        fallbackCanvas.width = width;
+        fallbackCanvas.height = height;
+        return fallbackCanvas;
+      }
+
+      // 初始化热力图实例
+      if (!heatmapInstance) {
+        try {
+          heatmapInstance = h337.create({
+            container: document.querySelector('#heatmap'),
+            radius: viewModel.heatmapRadius,
+            maxOpacity: viewModel.maxOpacity,
+            minOpacity: viewModel.minOpacity,
+            blur: viewModel.heatmapBlur,
+            gradient: {
+              '0.0': 'rgba(0, 0, 255, 0)',        // 蓝色（无水/浅水）
+              '0.2': 'rgba(0, 150, 255, 0.3)',   // 浅蓝色
+              '0.4': 'rgba(0, 255, 255, 0.5)',   // 青色（浅水）
+              '0.6': 'rgba(0, 255, 150, 0.7)',   // 青绿色（中水）
+              '0.8': 'rgba(255, 200, 0, 0.85)',  // 黄色（深水）
+              '1.0': 'rgba(255, 0, 0, 1.0)'      // 红色（最深/危险区域）
+            }
+          });
+        } catch (error) {
+          console.error('Error creating heatmap instance:', error);
+          const fallbackCanvas = document.createElement('canvas');
+          fallbackCanvas.width = width;
+          fallbackCanvas.height = height;
+          return fallbackCanvas;
+        }
+      } else {
+        // 更新热力图配置
+        try {
+          heatmapInstance.configure({
+            radius: viewModel.heatmapRadius,
+            maxOpacity: viewModel.maxOpacity,
+            minOpacity: viewModel.minOpacity,
+            blur: viewModel.heatmapBlur
+          });
+        } catch (error) {
+          console.error('Error configuring heatmap:', error);
+        }
+      }
+
+      // 设置热力图数据
+      // 使用min: -10 确保低值区域也能显示（与文章一致）
+      heatmapInstance.setData({
+        max: max,
+        min: -10,
+        data: points
+      });
+
+      // 获取热力图 Canvas 并复制一份
+      // heatmap.js会在container中创建canvas元素
+      const container = document.querySelector('#heatmap');
+      const canvas = container ? container.querySelector('canvas') : null;
+      
+      if (!canvas) {
+        console.warn('热力图canvas未找到');
+        // 返回一个空白canvas作为fallback
+        const fallbackCanvas = document.createElement('canvas');
+        fallbackCanvas.width = width;
+        fallbackCanvas.height = height;
+        return fallbackCanvas;
+      }
+
+      const newCanvas = document.createElement('canvas');
+      newCanvas.width = canvas.width || width;
+      newCanvas.height = canvas.height || height;
+      const ctx = newCanvas.getContext('2d');
+      ctx.drawImage(canvas, 0, 0);
+
+      return newCanvas;
+    }
+
+    // 存储实体引用，以便控制显示/隐藏
+    let markerEntities = [];
+    let borderEntity = null;
+    let heatmapEntity = null;
+
+    // 添加热力图到Cesium
+    function addHeatmap() {
+      // 添加边界标记点（可选，用于调试）
+      if (viewModel.showMarkers) {
+        markerEntities.push(viewer.entities.add({
+          name: "最小",
+          position: Cesium.Cartesian3.fromDegrees(lonMin, latMin, 1000),
+          point: {
+            pixelSize: 10,
+            color: Cesium.Color.RED,
+            outlineColor: Cesium.Color.WHITE,
+            outlineWidth: 2
+          },
+        }));
+
+        markerEntities.push(viewer.entities.add({
+          name: "最大",
+          position: Cesium.Cartesian3.fromDegrees(lonMax, latMax, 1000),
+          point: {
+            pixelSize: 10,
+            color: Cesium.Color.GREEN,
+            outlineColor: Cesium.Color.WHITE,
+            outlineWidth: 2
+          },
+        }));
+      }
+
+      // Cesium 材质动态绑定
+      const dynamicImage = new Cesium.CallbackProperty(() => {
+        return getMaterial(currentFrame);
+      }, false);
+
+      // 添加矩形实体，使用热力图作为材质
+      heatmapEntity = viewer.entities.add({
+        name: 'heatmap',
+        rectangle: {
+          coordinates: Cesium.Rectangle.fromDegrees(lonMin, latMin, lonMax, latMax),
+          material: new Cesium.ImageMaterialProperty({
+            image: dynamicImage,
+            transparent: true
+          }),
+          outline: viewModel.showBorder,
+          outlineColor: Cesium.Color.CYAN,
+          height: 0
+        }
+      });
+
+      // 添加边界线
+      if (viewModel.showBorder) {
+        const borderCoordsWithHeight = [
+          [lonMin, latMin, 1000],
+          [lonMax, latMin, 1000],
+          [lonMax, latMax, 1000],
+          [lonMin, latMax, 1000],
+          [lonMin, latMin, 1000]
+        ];
+
+        borderEntity = viewer.entities.add({
+          name: 'rectangle-border',
+          polyline: {
+            positions: Cesium.Cartesian3.fromDegreesArrayHeights(
+              borderCoordsWithHeight.flat()
+            ),
+            width: 2,
+            material: Cesium.Color.CYAN,
+            clampToGround: false
+          }
+        });
+      }
+    }
+
+    // 更新帧
+    function updateFrame() {
+      if (viewModel.isPlaying) {
+        currentFrame = (currentFrame + 1) % totalFrames;
+        viewModel.currentFrame = currentFrame;
+      }
+    }
+    
+    // 手动设置帧（用于dat.gui滑块）
+    function setFrame(frameIndex) {
+      currentFrame = Math.max(0, Math.min(totalFrames - 1, Math.floor(frameIndex)));
+      viewModel.currentFrame = currentFrame;
+    }
+
+
+    // 启动动画
+    function startAnimation() {
+      if (animationInterval) {
+        clearInterval(animationInterval);
+      }
+      animationInterval = setInterval(updateFrame, viewModel.animationSpeed);
+    }
+
+    // 停止动画
+    function stopAnimation() {
+      if (animationInterval) {
+        clearInterval(animationInterval);
+        animationInterval = null;
+      }
+    }
+
+    // 更新播放速度
+    function updateAnimationSpeed() {
+      if (viewModel.isPlaying) {
+        startAnimation();
+      }
+    }
+
+    // 更新热力图参数
+    function updateHeatmapConfig() {
+      if (heatmapInstance) {
+        heatmapInstance.configure({
+          radius: viewModel.heatmapRadius,
+          maxOpacity: viewModel.maxOpacity,
+          minOpacity: viewModel.minOpacity,
+          blur: viewModel.heatmapBlur
+        });
+      }
+    }
+
+    // 更新标记点显示
+    function updateMarkersVisibility() {
+      markerEntities.forEach(entity => {
+        entity.show = viewModel.showMarkers;
+      });
+    }
+
+    // 更新边界显示
+    function updateBorderVisibility() {
+      if (heatmapEntity) {
+        heatmapEntity.rectangle.outline = viewModel.showBorder;
+      }
+      if (borderEntity) {
+        borderEntity.show = viewModel.showBorder;
+      }
+    }
+
+    // 初始化 dat.gui 控制面板
+    const gui = new dat.GUI({ autoPlace: true });
+    gui.domElement.style.position = 'absolute';
+    gui.domElement.style.top = '10px';
+    gui.domElement.style.left = '10px';
+    gui.domElement.style.zIndex = '1000';
+
+    // 动画控制
+    const animationFolder = gui.addFolder('动画控制');
+    animationFolder.add(viewModel, 'isPlaying').name('播放').onChange((val) => {
+      if (val) {
+        startAnimation();
+      } else {
+        stopAnimation();
+      }
+    });
+    animationFolder.add(viewModel, 'animationSpeed', 50, 2000, 50).name('播放速度(ms)').onChange(updateAnimationSpeed);
+    const frameController = animationFolder.add(viewModel, 'currentFrame', 0, totalFrames - 1, 1).name('当前帧').listen();
+    frameController.onChange((val) => {
+      setFrame(val);
+      // 如果正在播放，暂停一下让用户手动控制
+      if (viewModel.isPlaying) {
+        viewModel.isPlaying = false;
+        stopAnimation();
+      }
+    });
+    animationFolder.add(viewModel, 'reset').name('重置');
+    animationFolder.open();
+
+    // 热力图参数
+    const heatmapFolder = gui.addFolder('热力图参数');
+    heatmapFolder.add(viewModel, 'heatmapRadius', 10, 100, 5).name('半径').onChange(updateHeatmapConfig);
+    heatmapFolder.add(viewModel, 'heatmapBlur', 0.1, 1.5, 0.05).name('模糊度').onChange(updateHeatmapConfig);
+    heatmapFolder.add(viewModel, 'maxOpacity', 0.1, 1.0, 0.05).name('最大透明度').onChange(updateHeatmapConfig);
+    heatmapFolder.add(viewModel, 'minOpacity', 0.0, 0.5, 0.05).name('最小透明度').onChange(updateHeatmapConfig);
+    heatmapFolder.open();
+
+    // 显示控制
+    const displayFolder = gui.addFolder('显示控制');
+    displayFolder.add(viewModel, 'showBorder').name('显示边界').onChange(updateBorderVisibility);
+    displayFolder.add(viewModel, 'showMarkers').name('显示标记点').onChange(updateMarkersVisibility);
+    displayFolder.open();
+
+    // 初始化热力图
+    addHeatmap();
+
+    // 启动动画
+    startAnimation();
+
+    // 飞到目标区域
+    viewer.camera.flyTo({
+      destination: Cesium.Rectangle.fromDegrees(lonMin, latMin, lonMax, latMax),
+      duration: 2.0
+    });
+    } // end of initFloodSimulation
+
+    // 页面加载完成后初始化
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', initFloodSimulation);
+    } else {
+      // DOM 已经加载完成，但可能库还没加载，延迟一点执行
+      setTimeout(initFloodSimulation, 100);
+    }
+  </script>
+</body>
+</html>

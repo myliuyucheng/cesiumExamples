@@ -1,0 +1,862 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>创建场景</title>
+  <style>
+    body, html {
+      margin: 0;
+      padding: 0px;
+      height: 100%;
+      font-family: Arial, sans-serif;
+      overflow: hidden;
+    }
+    
+    .cesium-container {
+      width: 100%;
+      height: 100%;
+    }
+
+    /* 信息面板样式 */
+    .info-panel {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      width: 350px;
+      max-height: 80%;
+      background: rgba(42, 42, 42, 0.9);
+      border: 1px solid #444;
+      border-radius: 5px;
+      padding: 15px;
+      color: #fff;
+      z-index: 1000;
+      overflow-y: auto;
+      display: none;
+    }
+
+    .info-panel h3 {
+      margin: 0 0 10px 0;
+      padding-bottom: 10px;
+      border-bottom: 1px solid #666;
+      color: #fff;
+    }
+
+    .info-panel .close-btn {
+      float: right;
+      cursor: pointer;
+      color: #aaa;
+      font-size: 20px;
+      line-height: 1;
+    }
+
+    .info-panel .close-btn:hover {
+      color: #fff;
+    }
+
+    .info-panel .attribute-item {
+      margin: 10px 0;
+      padding: 8px;
+      background: rgba(255, 255, 255, 0.05);
+      border-radius: 3px;
+    }
+
+    .info-panel .attribute-item .attr-row {
+      margin: 5px 0;
+      display: flex;
+      justify-content: space-between;
+    }
+
+    .info-panel .attribute-item .attr-key {
+      color: #aaa;
+      margin-right: 10px;
+      font-weight: bold;
+    }
+
+    .info-panel .attribute-item .attr-value {
+      color: #fff;
+      word-break: break-all;
+      text-align: right;
+      flex: 1;
+    }
+
+    .info-panel .status {
+      padding: 10px;
+      border-radius: 3px;
+      margin-bottom: 10px;
+    }
+
+    .info-panel .status.info {
+      background: rgba(0, 123, 255, 0.3);
+      color: #fff;
+    }
+
+    .info-panel .status.loading {
+      background: rgba(255, 193, 7, 0.3);
+      color: #fff;
+    }
+
+    .info-panel .status.success {
+      background: rgba(40, 167, 69, 0.3);
+      color: #fff;
+    }
+
+    .info-panel .status.error {
+      background: rgba(220, 53, 69, 0.3);
+      color: #fff;
+    }
+  </style>
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+</head>
+<body>
+    <div id="cesiumContainer" class="cesium-container"></div>
+    
+    <!-- 信息面板 -->
+    <div id="infoPanel" class="info-panel">
+      <h3>WMS 查询结果 <span class="close-btn" onclick="document.getElementById('infoPanel').style.display='none'">×</span></h3>
+      <div id="status" class="status info">点击地图查询要素信息</div>
+      <div id="attributes"></div>
+    </div>
+  <script>
+    // 初始化 Cesium Viewer
+    const viewer = new Cesium.Viewer('cesiumContainer', {
+      baseLayerPicker: true, // 基础图层选择器
+      vrButton: false, // 虚拟现实按钮
+      geocoder: false, // 地理编码器
+      homeButton: false, // 主按钮
+      infoBox: false, // 信息框
+      sceneModePicker: false, // 场景模式选择器
+      selectionIndicator: false, // 选择指示器
+      timeline: true, // 时间轴
+      navigationHelpButton: false, // 导航帮助按钮
+      animation: true, // 动画
+      fullscreenButton: true, // 全屏按钮
+    });
+
+    // 开启帧率
+    viewer.scene.debugShowFramesPerSecond = true;
+
+    // 深度监测
+    viewer.scene.globe.depthTestAgainstTerrain = true;
+    // 1.107之前方式
+    // viewer.terrainProvider = new Cesium.CesiumTerrainProvider({
+    //   url: 'http://60.205.217.7:9003/terrain/4BQdCQRl',
+    //   requestVertexNormals: true,  // 请求照明 
+    //   requestWaterMask: true   // 请求水波纹效果
+    // });
+
+    // 1.107之后方式
+    // const addWorldTerrainAsync = async (viewer) => {
+    //   try {
+    //     const terrainProvider = await Cesium.createWorldTerrainAsync({
+    //       url: 'http://60.205.217.7:9003/terrain/4BQdCQRl',
+    //       requestWaterMask: true,
+    //       requestVertexNormals: true,
+    //     });  
+
+    //     viewer.terrainProvider = terrainProvider;
+    //   } catch (error) {
+    //     console.log(`Failed to add world imagery: ${error}`);
+    //   }
+    // };
+
+    const modelUrl = 'http://127.0.0.1:9004/tile/model/service/B9KmbbTj/tileset.json?labtoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJzdWIiOiItMSxUaHUgQXByIDE4IDE1OjMwOjU3IENTVCAyMDI0In0.j_YKsCRsIQtpgOWfFvMwAP65Rlx9uXyVte_xkE95Vdo';
+
+    viewer.clock.currentTime = Cesium.JulianDate.fromDate(new Date(2022, 10, 18, 21)); 
+
+    // 纹理效果类型枚举
+    const TextureEffectType = {
+      GRADIENT: 'gradient',           // 效果一：纯渐变色
+      HEIGHT_TEXTURE: 'height_texture', // 效果二：根据高度显示不同贴图
+      GRADIENT_GLOW: 'gradient_glow',   // 效果三：纯渐变色+动态光圈
+      HEIGHT_TEXTURE_GLOW: 'height_texture_glow' // 效果四：高度贴图+动态光圈（组合效果）
+    };
+    
+    // 当前使用的效果类型（可以修改这个值来切换效果）
+    let currentEffectType = TextureEffectType.HEIGHT_TEXTURE;
+    
+    // 效果一：纯渐变色
+    const createGradientShader = () => {
+      return new Cesium.CustomShader({
+        fragmentShaderText: `
+          void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
+            vec3 positionMC = fsInput.attributes.positionMC;
+            material.diffuse = vec3(0.0, 1.0-positionMC.y*0.005, 1.0-positionMC.y*0.0015);
+          }
+        `
+      });
+    };
+    
+    // 效果二：根据高度显示不同的贴图
+    const createHeightTextureShader = () => {
+      return new Cesium.CustomShader({
+        // 设置变量，由顶点着色器传递给片元着色器
+        varyings: {
+          v_normalMC: Cesium.VaryingType.VEC3,
+          v_st: Cesium.VaryingType.VEC3
+        },
+        // 外部传给顶点着色器或者片元着色器
+        uniforms: {
+          u_texture: {
+            value: new Cesium.TextureUniform({
+              url: './img/Texture01.jpg'
+            }),
+            type: Cesium.UniformType.SAMPLER_2D
+          },
+          u_texture1: {
+            value: new Cesium.TextureUniform({
+              url: './img/Texture02.jpg'
+            }),
+            type: Cesium.UniformType.SAMPLER_2D
+          }
+        },
+        // 顶点着色器：将法向量从顶点着色器设置变量传给片元着色器
+        vertexShaderText: `
+          void vertexMain(VertexInput vsInput, inout czm_modelVertexOutput vsOutput) {
+            v_normalMC = vsInput.attributes.normalMC;
+            v_st = vsInput.attributes.positionMC;
+          }
+        `,
+        // 片元着色器
+        fragmentShaderText: `
+          void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
+            vec3 positionMC = fsInput.attributes.positionMC;
+            // 设置要贴图的图片的尺寸，设置小了会重复
+            float width = 10.0;
+            float height = 7.0;
+            vec3 rgb;
+            
+            // 设置屋顶的颜色，当和法向量平行时，就是屋顶，这里设置0.95，相当于垂直，建筑物四周开始贴图
+            if (dot(vec3(0.0, 1.0, 0.0), v_normalMC) > 0.95) {
+              material.diffuse = vec3(0.65, 0.65, 0.65);
+            } else {
+              float textureX = 0.0;
+              float dotYAxis = dot(vec3(0.0, 0.0, 1.0), v_normalMC);
+              // cos(45deg) 约等于 0.71，这里是建筑物四周的向量与法向量会大于四十五度夹角
+              if (dotYAxis > 0.71 || dotYAxis < -0.71) {
+                // x代表的是前后面
+                textureX = mod(positionMC.x, width) / width;
+              } else {
+                // z代表的是左右面
+                textureX = mod(positionMC.z, width) / width;
+              }
+              float textureY = mod(positionMC.y, height) / height;
+              
+              // 根据建筑物高度贴两张不同的图片
+              // 注意：这里的200.0需要根据实际建筑物高度调整
+              if (positionMC.z > 1650.0) {
+                rgb = texture(u_texture, vec2(textureX, textureY)).rgb;
+              } else {
+                rgb = texture(u_texture1, vec2(textureX, textureY)).rgb;
+              }
+              
+              material.diffuse = rgb;
+            }
+          }
+        `
+      });
+    };
+    
+    // 效果三：纯渐变色+动态光圈
+    const createGradientGlowShader = () => {
+      return new Cesium.CustomShader({
+        fragmentShaderText: `
+          void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
+            vec3 positionMC = fsInput.attributes.positionMC;
+            material.diffuse = vec3(0.0, 1.0-positionMC.y*0.005, 1.0-positionMC.y*0.0015);
+
+            float _baseHeight = 180.0; // 物体的基础高度，需要修改成一个合适的建筑基础高度
+            float _heightRange = 60.0; // 高亮的范围(_baseHeight ~ _baseHeight + _heightRange) 默认是 0-60米
+            float _glowRange = 120.0; // 光环的移动范围(高度)
+
+            float vtxf_height = fsInput.attributes.positionMC.y - _baseHeight;
+            float vtxf_a11 = fract(czm_frameNumber / 360.0) * 3.14159265 * 2.0; //此处括号内分母为移动速度
+            float vtxf_a12 = vtxf_height / _heightRange + sin(vtxf_a11) * 0.1;
+            material.diffuse *= vec3(vtxf_a12, vtxf_a12, vtxf_a12);
+
+            float vtxf_a13 = fract(czm_frameNumber / 360.0); //此处括号内分母为移动速度，数值越大，速度越慢
+            float vtxf_h = clamp(vtxf_height / _glowRange, 0.0, 1.0);
+            vtxf_a13 = abs(vtxf_a13 - 0.5) * 2.0;
+            float vtxf_diff = step(0.01, abs(vtxf_h - vtxf_a13)); // 0.1 为高亮光条的范围（粗细）
+            material.diffuse += material.diffuse * (1.0 - vtxf_diff);
+          }
+        `
+      });
+    };
+    
+    // 效果四：根据高度显示不同贴图 + 动态光圈（组合效果）
+    const createHeightTextureGlowShader = () => {
+      return new Cesium.CustomShader({
+        varyings: {
+          v_normalMC: Cesium.VaryingType.VEC3,
+          v_st: Cesium.VaryingType.VEC3
+        },
+        uniforms: {
+          u_texture: {
+            value: new Cesium.TextureUniform({
+              url: './img/Texture03.jpg'
+            }),
+            type: Cesium.UniformType.SAMPLER_2D
+          },
+          u_texture1: {
+            value: new Cesium.TextureUniform({
+              url: './img/Texture04.jpg'
+            }),
+            type: Cesium.UniformType.SAMPLER_2D
+          }
+        },
+        vertexShaderText: `
+          void vertexMain(VertexInput vsInput, inout czm_modelVertexOutput vsOutput) {
+            v_normalMC = vsInput.attributes.normalMC;
+            v_st = vsInput.attributes.positionMC;
+          }
+        `,
+        fragmentShaderText: `
+          void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
+            vec3 positionMC = fsInput.attributes.positionMC;
+            float width = 10.0;
+            float height = 7.0;
+            vec3 rgb;
+            
+            // 设置屋顶的颜色
+            if (dot(vec3(0.0, 1.0, 0.0), v_normalMC) > 0.95) {
+              material.diffuse = vec3(0.65, 0.65, 0.65);
+            } else {
+              float textureX = 0.0;
+              float dotYAxis = dot(vec3(0.0, 0.0, 1.0), v_normalMC);
+              if (dotYAxis > 0.71 || dotYAxis < -0.71) {
+                textureX = mod(positionMC.x, width) / width;
+              } else {
+                textureX = mod(positionMC.z, width) / width;
+              }
+              float textureY = mod(positionMC.y, height) / height;
+              
+              // 根据建筑物高度贴两张不同的图片
+              if (positionMC.y > 200.0) {
+                rgb = texture(u_texture, vec2(textureX, textureY)).rgb;
+              } else {
+                rgb = texture(u_texture1, vec2(textureX, textureY)).rgb;
+              }
+              
+              material.diffuse = rgb;
+
+              // 此处以下为光线效果
+              float _baseHeight = 180.0; // 物体的基础高度
+              float _glowRange = 120.0; // 光环的移动范围(高度)
+
+              float vtxf_height = fsInput.attributes.positionMC.y - _baseHeight;
+              float vtxf_a13 = fract(czm_frameNumber / 360.0); // 移动速度，数值越大，速度越慢
+              float vtxf_h = clamp(vtxf_height / _glowRange, 0.0, 1.0);
+              vtxf_a13 = abs(vtxf_a13 - 0.5) * 2.0;
+              float vtxf_diff = step(0.01, abs(vtxf_h - vtxf_a13)); // 0.01 为高亮光条的范围（粗细）
+              material.diffuse += material.diffuse * (1.0 - vtxf_diff);
+            }
+          }
+        `
+      });
+    };
+    
+    // 根据效果类型创建对应的着色器
+    const createShaderByType = (effectType) => {
+      switch(effectType) {
+        case TextureEffectType.GRADIENT:
+          return createGradientShader();
+        case TextureEffectType.HEIGHT_TEXTURE:
+          return createHeightTextureShader();
+        case TextureEffectType.GRADIENT_GLOW:
+          return createGradientGlowShader();
+        case TextureEffectType.HEIGHT_TEXTURE_GLOW:
+          return createHeightTextureGlowShader();
+        default:
+          return createHeightTextureShader();
+      }
+    };
+    
+    // 应用着色器到tileset
+    const applyShaderToTileset = (tileset, effectType) => {
+      const customShader = createShaderByType(effectType);
+      tileset.customShader = customShader;
+      console.log(`已应用纹理效果: ${effectType}`);
+    };
+
+    // 加载模型服务
+    const loadModelService = async (viewer, url) => {
+      try {
+        const tileset = await Cesium.Cesium3DTileset.fromUrl(url);
+        viewer.scene.primitives.add(tileset);
+        
+        // 等待tileset加载完成后应用着色器
+        if (tileset.readyPromise) {
+          tileset.readyPromise.then(function(loadedTileset) {
+            applyShaderToTileset(loadedTileset, currentEffectType);
+            viewer.zoomTo(loadedTileset);
+            console.log('模型服务加载成功，已应用纹理效果');
+          }).catch(function(error) {
+            console.error('模型服务加载失败:', error);
+          });
+        } else {
+          // 如果没有readyPromise，延迟应用
+          setTimeout(() => {
+            applyShaderToTileset(tileset, currentEffectType);
+            viewer.zoomTo(tileset);
+            console.log('模型服务加载成功，已应用纹理效果');
+          }, 2000);
+        }
+      } catch (error) {
+        console.error('加载模型服务出错:', error);
+      }
+    };
+    loadModelService(viewer, modelUrl);
+    
+    // 全局函数：切换纹理效果（可以在浏览器控制台调用）
+    window.switchTextureEffect = (effectType) => {
+      currentEffectType = effectType;
+      const tileset = viewer.scene.primitives.get(viewer.scene.primitives.length - 1);
+      if (tileset && tileset instanceof Cesium.Cesium3DTileset) {
+        applyShaderToTileset(tileset, effectType);
+        console.log(`已切换到效果: ${effectType}`);
+      }
+    };
+    
+    // 快捷函数（可以在浏览器控制台调用）
+    window.setGradientEffect = () => switchTextureEffect(TextureEffectType.GRADIENT);
+    window.setHeightTextureEffect = () => switchTextureEffect(TextureEffectType.HEIGHT_TEXTURE);
+    window.setGradientGlowEffect = () => switchTextureEffect(TextureEffectType.GRADIENT_GLOW);
+    window.setHeightTextureGlowEffect = () => switchTextureEffect(TextureEffectType.HEIGHT_TEXTURE_GLOW);
+    
+    // 显示所有可用效果
+    window.showTextureEffects = () => {
+      console.log('可用的纹理效果：');
+      console.log('1. setGradientEffect() - 纯渐变色');
+      console.log('2. setHeightTextureEffect() - 根据高度显示不同贴图');
+      console.log('3. setGradientGlowEffect() - 纯渐变色+动态光圈');
+      console.log('4. setHeightTextureGlowEffect() - 高度贴图+动态光圈（组合效果）');
+    };
+    
+    // 添加地形数据
+    const addWorldTerrainAsync = async (viewer) => {
+      try {    
+        const terrainProvider = await Cesium.CesiumTerrainProvider.fromUrl(
+          'http://127.0.0.1:9004/tile/terrain/I1JDT0Fw?labtoken=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJzdWIiOiItMSxUaHUgQXByIDE4IDE1OjMwOjU3IENTVCAyMDI0In0.j_YKsCRsIQtpgOWfFvMwAP65Rlx9uXyVte_xkE95Vdo',
+          {
+            requestWaterMask: true,
+            requestVertexNormals: true,
+          }
+        );
+
+        viewer.terrainProvider = terrainProvider;
+      } catch (error) {
+        console.log(`Failed to add world imagery: ${error}`);
+      }
+    };
+    addWorldTerrainAsync(viewer)
+
+
+
+    // viewer.imageryLayers.addImageryProvider(new Cesium.WebMapServiceImageryProvider({
+    //   url: 'http://127.0.0.1:8080/geoserver/wlmq/wms',
+    //   layers: 'wlmq:wlmq',
+    //   parameters: {
+    //     transparent: true,
+    //     format: 'image/png',
+    //     srs: 'EPSG:4326',
+    //     styles: ''
+    //   }
+    // }));
+
+    function setHypsometric(layer) {
+      hyp.emissionTextureArray = [
+          {
+              url: "./images/Texture03.jpg",  // 纹理图片路径
+              USpeed: 0,                      // U方向动画速度
+              VSpeed: 0,                      // V方向动画速度
+              UTiling: 100,                   // U方向平铺次数
+              VTiling: 100                    // V方向平铺次数
+          },
+          {
+              url: "./images/Texture04.jpg",
+              USpeed: 0,
+              VSpeed: 0,
+              UTiling: 80,
+              VTiling: 80
+          },
+          {
+              url: "./images/Texture03.jpg",
+              USpeed: 0,
+              VSpeed: 0,
+              UTiling: 100,
+              VTiling: 100
+          },
+          {
+              url: "./images/Texture03.jpg",
+              USpeed: 0,
+              VSpeed: 0,
+              UTiling: 100,
+              VTiling: 100
+          },
+          {
+              url: "./images/Texture05.jpg",
+              USpeed: 0.5,                    // 动态纹理，U方向有动画
+              VSpeed: 0,
+              UTiling: 50,
+              VTiling: 50
+          },
+          {
+              url: "./images/Texture01.jpg",
+              USpeed: 0.5,                    // 动态纹理，U方向有动画
+              VSpeed: 0,
+              UTiling: 30,
+              VTiling: 30
+          },
+          {
+              url: "./images/Texture01.jpg",
+              USpeed: 0.5,                    // 动态纹理，U方向有动画
+              VSpeed: 0,
+              UTiling: 20,
+              VTiling: 20
+          },
+          {
+              url: "./images/Texture03.jpg",
+              USpeed: 0,
+              VSpeed: 0,
+              UTiling: 100,
+              VTiling: 100
+          },
+          {
+              url: "./images/Texture04.jpg",
+              USpeed: 0,
+              VSpeed: 0,
+              UTiling: 70,
+              VTiling: 70
+          },
+          {
+              url: "./images/Texture02.jpg",
+              USpeed: 0,
+              VSpeed: 0,
+              UTiling: 70,
+              VTiling: 70
+          }
+      ]
+      // 应用自发光纹理设置到图层
+      layer.hypsometricSetting = {
+          hypsometricSetting: hyp,
+      }
+    };
+    
+    // 叠加xyz服务
+    viewer.imageryLayers.addImageryProvider(
+        new Cesium.UrlTemplateImageryProvider({
+            url: 'http://127.0.0.1:8091/{z}/{x}/{y}.png',
+            tilingScheme: new Cesium.WebMercatorTilingScheme(),
+            minimumLevel: 0,
+            maximumLevel: 14
+        })
+    );
+
+    // WMS 图层配置
+    const wmsLayer = viewer.imageryLayers.addImageryProvider(new Cesium.WebMapServiceImageryProvider({
+      url: 'http://127.0.0.1:8085/geoserver/wlmq/wms',
+      // layers: 'wlmq:wlmq-fw',
+      layers: 'wlmq',
+      parameters: {
+        transparent: true,
+        format: 'image/png',
+        srs: 'EPSG:4326',
+        styles: ''
+      }
+    }));
+
+    // WMS 查询配置
+    const wmsConfig = {
+      url: 'http://127.0.0.1:8085/geoserver/wlmq/wms',
+      layers: 'wlmq:wlmq_fw',
+      infoFormat: 'application/json' // 或 'text/html', 'text/xml'
+    };
+
+    // WFS 配置（用于查询全部数据）
+    // 注意：WMS 不支持查询全部数据，必须使用 WFS 协议
+    // GeoServer 中 WMS 和 WFS 通常共享同一个 ows 端点
+    const wfsConfig = {
+      url: wmsConfig.url.replace('/wms', '/ows'), // 将 WMS URL 转换为 WFS URL
+      layer: wmsConfig.layers
+    };
+
+    // 存储 Primitive
+    let dataPrimitive = null;
+
+    // 更新状态显示
+    function updateStatus(message, type) {
+      const statusEl = document.getElementById('status');
+      statusEl.textContent = message;
+      statusEl.className = 'status ' + type;
+    }
+
+    // WFS 查询全部数据
+    async function queryAllWFSData() {
+      try {
+        updateStatus('正在查询全部数据...', 'loading');
+        document.getElementById('infoPanel').style.display = 'block';
+
+        const params = new URLSearchParams({
+          service: 'WFS',
+          version: '1.0.0',
+          request: 'GetFeature',
+          typeName: wfsConfig.layer,
+          outputFormat: 'application/json'
+        });
+
+        const response = await fetch(`${wfsConfig.url}?${params.toString()}`);
+        if (!response.ok) {
+          throw new Error(`HTTP error! status: ${response.status}`);
+        }
+        const geoJsonData = await response.json();
+        
+        if (geoJsonData.features && geoJsonData.features.length > 0) {
+          updateStatus(`查询成功，找到 ${geoJsonData.features.length} 个要素`, 'success');
+          // 使用 Primitive 渲染
+          renderDataAsPrimitives(geoJsonData);
+        } else {
+          updateStatus('未找到数据', 'info');
+        }
+      } catch (error) {
+        updateStatus('查询失败: ' + error.message, 'error');
+        console.error('WFS 查询失败:', error);
+      }
+    }
+
+    // 使用 Primitive 渲染数据为白色 3D 模型
+    function renderDataAsPrimitives(geoJsonData) {
+      // 移除旧的 Primitive
+      if (dataPrimitive) {
+        viewer.scene.primitives.remove(dataPrimitive);
+        dataPrimitive = null;
+      }
+
+      const geometryInstances = [];
+      // 房屋高度范围（米）：一般房屋高度在 10-30 米之间
+      const minHeight = 10; // 最低高度（米）
+      const maxHeight = 30; // 最高高度（米）
+
+      geoJsonData.features.forEach((feature, featureIndex) => {
+        if (!feature.geometry) return;
+
+        const geometry = feature.geometry;
+        const polygons = [];
+
+        // 处理不同类型的几何
+        if (geometry.type === 'Polygon') {
+          // 单个多边形，取外环
+          polygons.push(geometry.coordinates[0]);
+        } else if (geometry.type === 'MultiPolygon') {
+          // 多个多边形，处理所有多边形
+          geometry.coordinates.forEach(polygon => {
+            polygons.push(polygon[0]); // 每个多边形的外环
+          });
+        } else {
+          return; // 跳过不支持的类型
+        }
+
+        // 为每个多边形创建几何体
+        polygons.forEach((coordinates, polyIndex) => {
+          if (coordinates.length < 3) return; // 至少需要3个点
+
+          const positions = coordinates.map(coord => 
+            Cesium.Cartesian3.fromDegrees(coord[0], coord[1])
+          );
+
+          // 随机高度（每个多边形独立随机）
+          const randomHeight = minHeight + Math.random() * (maxHeight - minHeight);
+
+          try {
+            // 创建拉伸几何体
+            const polygonGeometry = new Cesium.PolygonGeometry({
+              polygonHierarchy: new Cesium.PolygonHierarchy(positions),
+              extrudedHeight: randomHeight,
+              height: 0,
+              vertexFormat: Cesium.PerInstanceColorAppearance.VERTEX_FORMAT
+            });
+
+            const geometryInstance = new Cesium.GeometryInstance({
+              geometry: polygonGeometry,
+              id: `feature_${featureIndex}_poly_${polyIndex}`,
+              attributes: {
+                color: Cesium.ColorGeometryInstanceAttribute.fromColor(
+                  Cesium.Color.WHITE.withAlpha(1.0) // 完全不透明
+                )
+              }
+            });
+
+            geometryInstances.push(geometryInstance);
+          } catch (error) {
+            console.warn(`创建几何体失败 (feature ${featureIndex}, poly ${polyIndex}):`, error);
+          }
+        });
+      });
+
+      if (geometryInstances.length === 0) {
+        updateStatus('没有有效的几何数据', 'error');
+        return;
+      }
+
+      // 创建 Primitive
+      dataPrimitive = viewer.scene.primitives.add(
+        new Cesium.Primitive({
+          geometryInstances: geometryInstances,
+          appearance: new Cesium.PerInstanceColorAppearance({
+            translucent: false, // 不透明
+            closed: true
+          }),
+          asynchronous: false,
+          // 核心贴地配置：贴合地形
+          classificationType: Cesium.ClassificationType.TERRAIN
+        })
+      );
+
+      updateStatus(`成功渲染 ${geometryInstances.length} 个 3D 模型`, 'success');
+      
+      // 缩放到数据范围
+      if (geoJsonData.features.length > 0) {
+        const dataSource = Cesium.GeoJsonDataSource.load(geoJsonData);
+        dataSource.then(function(ds) {
+          viewer.dataSources.add(ds);
+          viewer.flyTo(ds);
+          // 移除临时数据源，只保留 Primitive
+          setTimeout(() => {
+            viewer.dataSources.remove(ds);
+          }, 1000);
+        });
+      }
+    }
+
+    // 显示属性信息
+    function displayAttributes(data) {
+      const attributesEl = document.getElementById('attributes');
+      attributesEl.innerHTML = '';
+
+      if (data.features && data.features.length > 0) {
+        data.features.forEach((feature, index) => {
+          const itemDiv = document.createElement('div');
+          itemDiv.className = 'attribute-item';
+          
+          const title = document.createElement('div');
+          title.style.cssText = 'font-weight: bold; margin-bottom: 8px; color: #4CAF50;';
+          title.textContent = `要素 ${index + 1}`;
+          itemDiv.appendChild(title);
+
+          if (feature.properties) {
+            Object.keys(feature.properties).forEach(key => {
+              const row = document.createElement('div');
+              row.className = 'attr-row';
+              
+              const keySpan = document.createElement('span');
+              keySpan.className = 'attr-key';
+              keySpan.textContent = key + ':';
+              
+              const valueSpan = document.createElement('span');
+              valueSpan.className = 'attr-value';
+              valueSpan.textContent = feature.properties[key] !== null ? feature.properties[key] : '';
+              
+              row.appendChild(keySpan);
+              row.appendChild(valueSpan);
+              itemDiv.appendChild(row);
+            });
+          }
+
+          attributesEl.appendChild(itemDiv);
+        });
+      } else if (data.html) {
+        // 如果返回的是 HTML 格式
+        attributesEl.innerHTML = data.html;
+      } else {
+        attributesEl.innerHTML = '<div style="color: #aaa;">未找到要素信息</div>';
+      }
+    }
+
+    // WMS GetFeatureInfo 查询（通过点击）
+    async function queryWMSFeatureInfo(clickPosition) {
+      updateStatus('正在查询...', 'loading');
+      document.getElementById('infoPanel').style.display = 'block';
+
+      try {
+        // 获取当前视图范围
+        const canvas = viewer.scene.canvas;
+        const width = canvas.width;
+        const height = canvas.height;
+
+        // 构建 GetFeatureInfo 请求 URL
+        const bbox = viewer.camera.computeViewRectangle();
+        if (!bbox) {
+          throw new Error('无法计算视图范围');
+        }
+
+        // 将点击位置转换为像素坐标
+        const x = Math.floor(clickPosition.x);
+        const y = Math.floor(clickPosition.y);
+
+        const params = new URLSearchParams({
+          service: 'WMS',
+          version: '1.1.0',
+          request: 'GetFeatureInfo',
+          layers: wmsConfig.layers,
+          query_layers: wmsConfig.layers,
+          styles: '',
+          srs: 'EPSG:4326',
+          bbox: `${Cesium.Math.toDegrees(bbox.west)},${Cesium.Math.toDegrees(bbox.south)},${Cesium.Math.toDegrees(bbox.east)},${Cesium.Math.toDegrees(bbox.north)}`,
+          width: width,
+          height: height,
+          x: x,
+          y: y,
+          info_format: wmsConfig.infoFormat
+        });
+
+        const url = `${wmsConfig.url}?${params.toString()}`;
+        
+        const response = await fetch(url);
+        
+        if (!response.ok) {
+          throw new Error(`HTTP error! status: ${response.status}`);
+        }
+
+        let data;
+        if (wmsConfig.infoFormat === 'application/json') {
+          data = await response.json();
+        } else if (wmsConfig.infoFormat === 'text/html') {
+          data = { html: await response.text() };
+        } else {
+          data = { html: await response.text() };
+        }
+
+        if (data.features && data.features.length > 0) {
+          updateStatus(`查询成功，找到 ${data.features.length} 个要素`, 'success');
+          displayAttributes(data);
+        } else {
+          updateStatus('未找到要素信息', 'info');
+          displayAttributes(data);
+        }
+      } catch (error) {
+        updateStatus('查询失败: ' + error.message, 'error');
+        console.error('WMS GetFeatureInfo 查询失败:', error);
+        document.getElementById('attributes').innerHTML = '<div style="color: #f44336;">查询出错，请检查服务地址和网络连接</div>';
+      }
+    }
+
+    // 点击地图查询
+    const clickHandler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+    clickHandler.setInputAction(function(click) {
+      // 执行 WMS 查询，传递点击的屏幕坐标
+      queryWMSFeatureInfo(click.position);
+    }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+
+    // 设置相机位置
+    viewer.camera.setView({
+      destination: Cesium.Cartesian3.fromDegrees(87.52824,43.81113, 10000)
+      // destination: Cesium.Cartesian3.fromDegrees(43.81113,87.52824, 10000)
+    });
+
+    // 初始化时查询全部数据
+    // queryAllWFSData();
+  </script>
+</body>
+</html>
+

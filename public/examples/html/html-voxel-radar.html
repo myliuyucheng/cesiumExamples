@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cesium 气象雷达体素渲染示例</title>
+  <style>
+    body, html {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: Arial, sans-serif;
+      overflow: hidden;
+    }
+    
+    .cesium-container {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+  </style>
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+  <script src="https://cdn.bootcdn.net/ajax/libs/dat-gui/0.7.9/dat.gui.min.js"></script>
+</head>
+<body>
+  <div id="cesiumContainer" class="cesium-container"></div>
+  <script>
+    // 初始化 Cesium Viewer
+    const viewer = new Cesium.Viewer('cesiumContainer', {
+      geocoder: false,
+      homeButton: false,
+      infoBox: false,
+      sceneModePicker: false,
+      selectionIndicator: false,
+      navigationHelpButton: false,
+    });
+
+    const scene = viewer.scene;
+
+    // 控制参数
+    const viewModel = {
+      enabled: true,
+      shape: 'BOX',  // BOX, ELLIPSOID, CYLINDER
+      screenSpaceError: 2.0,
+      stepSize: 1.0,
+      nearestSampling: false,
+      intensity: 1.0,  // 强度倍数
+      opacity: 0.8,
+      colorScheme: 'radar',  // radar, velocity, temperature
+      filterThreshold: 0.0,  // 筛选阈值（反射率低于此值的体素将被隐藏）
+      // 裁剪参数
+      clippingEnabled: false,
+      clipX: 0.0,      // X轴裁剪位置 (-1 到 1)，0表示不裁剪
+      clipY: 0.0,      // Y轴裁剪位置 (-1 到 1)，0表示不裁剪
+      clipZ: 0.0       // Z轴裁剪位置 (-1 到 1)，0表示不裁剪
+    };
+
+    let voxelPrimitive = null;
+    let currentProvider = null;
+    let randomSeed = Math.random() * 10000;  // 随机种子
+
+    // 气象雷达数据提供者
+    function WeatherRadarVoxelProvider(shape, seed) {
+      this.shape = shape;
+      this.minBounds = Cesium.VoxelShapeType.getMinBounds(shape).clone();
+      this.maxBounds = Cesium.VoxelShapeType.getMaxBounds(shape).clone();
+      
+      // 体素切片维度（每个切片的体素数量）
+      this.dimensions = new Cesium.Cartesian3(32, 32, 32);
+      
+      // 体素元数据定义
+      this.names = ["reflectivity", "velocity", "alpha"];
+      this.types = [
+        Cesium.MetadataType.SCALAR,  // 反射率
+        Cesium.MetadataType.SCALAR,  // 速度
+        Cesium.MetadataType.SCALAR   // 透明度
+      ];
+      this.componentTypes = [
+        Cesium.MetadataComponentType.FLOAT32,
+        Cesium.MetadataComponentType.FLOAT32,
+        Cesium.MetadataComponentType.FLOAT32
+      ];
+      
+      // LOD 层级数
+      this.availableLevels = 3;
+      
+      // 随机种子
+      this.seed = seed || Math.random() * 10000;
+      
+      // 预生成所有层级的数据
+      this._allVoxelData = new Array(this.availableLevels);
+      this._generateAllLevels();
+    }
+
+    // 生成所有层级的数据
+    WeatherRadarVoxelProvider.prototype._generateAllLevels = function() {
+      const { dimensions, availableLevels, seed } = this;
+      const allVoxelData = this._allVoxelData;
+      
+      // 简单的线性同余随机数生成器
+      let currentSeed = seed;
+      const random = function() {
+        currentSeed = (currentSeed * 9301 + 49297) % 233280;
+        return currentSeed / 233280;
+      };
+      
+      for (let level = 0; level < availableLevels; level++) {
+        const dimAtLevel = Math.pow(2, level);
+        const voxelCountX = dimensions.x * dimAtLevel;
+        const voxelCountY = dimensions.y * dimAtLevel;
+        const voxelCountZ = dimensions.z * dimAtLevel;
+        const voxelsPerLevel = voxelCountX * voxelCountY * voxelCountZ;
+        
+        // 为每个元数据创建数组
+        const reflectivityData = new Float32Array(voxelsPerLevel);
+        const velocityData = new Float32Array(voxelsPerLevel);
+        const alphaData = new Float32Array(voxelsPerLevel);
+        
+        // 重置随机种子（为每个层级使用不同的种子偏移）
+        currentSeed = seed + level * 1000;
+        
+        // 生成模拟雷达数据
+        for (let z = 0; z < voxelCountZ; z++) {
+          for (let y = 0; y < voxelCountY; y++) {
+            for (let x = 0; x < voxelCountX; x++) {
+              const index = z * voxelCountY * voxelCountX + y * voxelCountX + x;
+              
+              // 归一化坐标 (0-1)
+              const nx = x / (voxelCountX - 1);
+              const ny = y / (voxelCountY - 1);
+              const nz = z / (voxelCountZ - 1);
+              
+              // 计算到中心的距离
+              const centerX = 0.5;
+              const centerY = 0.5;
+              const centerZ = 0.5;
+              const dx = nx - centerX;
+              const dy = ny - centerY;
+              const dz = nz - centerZ;
+              const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+              
+              // 模拟雷达反射率（距离中心越近，反射率越高）
+              // 使用多层噪声模拟云团结构
+              let reflectivity = 0.0;
+              
+              // 基础反射率（随高度变化）
+              const heightFactor = 1.0 - Math.abs(nz - 0.5) * 2.0; // 中心高度反射率最高
+              reflectivity += heightFactor * 0.3;
+              
+              // 距离衰减
+              const distanceFactor = Math.max(0, 1.0 - dist * 2.0);
+              reflectivity += distanceFactor * 0.5;
+              
+              // 使用随机种子生成噪声
+              const randomValue = random() * 2.0 - 1.0; // -1 到 1
+              const noiseX = Math.sin(nx * 10.0 + level + seed) * 0.1;
+              const noiseY = Math.cos(ny * 8.0 + level + seed * 0.7) * 0.1;
+              const noiseZ = Math.sin(nz * 12.0 + level + seed * 1.3) * 0.1;
+              reflectivity += (noiseX + noiseY + noiseZ) * 0.2;
+              
+              // 添加随机扰动
+              reflectivity += randomValue * 0.15;
+              
+              // 限制范围 0-1
+              reflectivity = Math.max(0, Math.min(1, reflectivity));
+              
+              // 模拟径向速度（-1 到 1，表示朝向/远离雷达）
+              const velocity = (nx - 0.5) * 0.5 + (ny - 0.5) * 0.3 + randomValue * 0.2;
+              
+              // 透明度（反射率越高，越不透明）
+              const alpha = reflectivity * 0.8 + 0.2;
+              
+              reflectivityData[index] = reflectivity;
+              velocityData[index] = velocity;
+              alphaData[index] = alpha;
+            }
+          }
+        }
+        
+        allVoxelData[level] = {
+          reflectivity: reflectivityData,
+          velocity: velocityData,
+          alpha: alphaData
+        };
+      }
+    };
+
+    // 响应体素切片数据请求
+    WeatherRadarVoxelProvider.prototype.requestData = function(options) {
+      const { tileLevel, tileX, tileY, tileZ } = options;
+      
+      if (tileLevel >= this.availableLevels) {
+        return Promise.resolve(undefined);
+      }
+      
+      const { dimensions } = this;
+      const levelData = this._allVoxelData[tileLevel];
+      
+      // 计算当前层级的全局维度
+      const dimAtLevel = Math.pow(2, tileLevel);
+      const dimensionsGlobal = new Cesium.Cartesian3(
+        dimensions.x * dimAtLevel,
+        dimensions.y * dimAtLevel,
+        dimensions.z * dimAtLevel
+      );
+      
+      // 计算切片在全局坐标系中的范围
+      const minGlobalCoord = new Cesium.Cartesian3(
+        tileX * dimensions.x,
+        tileY * dimensions.y,
+        tileZ * dimensions.z
+      );
+      const maxGlobalCoord = new Cesium.Cartesian3(
+        minGlobalCoord.x + dimensions.x - 1,
+        minGlobalCoord.y + dimensions.y - 1,
+        minGlobalCoord.z + dimensions.z - 1
+      );
+      
+      // 创建切片数据数组
+      const voxelCount = dimensions.x * dimensions.y * dimensions.z;
+      const reflectivityData = new Float32Array(voxelCount);
+      const velocityData = new Float32Array(voxelCount);
+      const alphaData = new Float32Array(voxelCount);
+      
+      // 从全局数据中提取切片数据
+      for (let z = 0; z < dimensions.z; z++) {
+        for (let y = 0; y < dimensions.y; y++) {
+          for (let x = 0; x < dimensions.x; x++) {
+            const localIndex = z * dimensions.y * dimensions.x + y * dimensions.x + x;
+            const globalX = minGlobalCoord.x + x;
+            const globalY = minGlobalCoord.y + y;
+            const globalZ = minGlobalCoord.z + z;
+            
+            // 确保在有效范围内
+            const clampedX = Math.max(0, Math.min(dimensionsGlobal.x - 1, globalX));
+            const clampedY = Math.max(0, Math.min(dimensionsGlobal.y - 1, globalY));
+            const clampedZ = Math.max(0, Math.min(dimensionsGlobal.z - 1, globalZ));
+            
+            const globalIndex = clampedZ * dimensionsGlobal.y * dimensionsGlobal.x +
+                              clampedY * dimensionsGlobal.x + clampedX;
+            
+            reflectivityData[localIndex] = levelData.reflectivity[globalIndex];
+            velocityData[localIndex] = levelData.velocity[globalIndex];
+            alphaData[localIndex] = levelData.alpha[globalIndex];
+          }
+        }
+      }
+      
+      // 按照 names 数组的顺序返回数据
+      const content = Cesium.VoxelContent.fromMetadataArray([
+        reflectivityData,
+        velocityData,
+        alphaData
+      ]);
+      
+      return Promise.resolve(content);
+    };
+
+    // 创建自定义着色器
+    function createRadarShader() {
+      return new Cesium.CustomShader({
+        fragmentShaderText: `
+          void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
+            // 获取元数据
+            float reflectivity = fsInput.metadata.reflectivity;
+            float velocity = fsInput.metadata.velocity;
+            float alpha = fsInput.metadata.alpha;
+            
+            // 根据反射率计算颜色（雷达颜色方案）
+            vec3 color;
+            
+            // 低反射率：蓝色（弱降水）
+            if (reflectivity < 0.2) {
+              color = mix(vec3(0.0, 0.0, 0.5), vec3(0.0, 0.5, 1.0), reflectivity * 5.0);
+            }
+            // 中反射率：绿色到黄色（中等降水）
+            else if (reflectivity < 0.5) {
+              color = mix(vec3(0.0, 1.0, 0.0), vec3(1.0, 1.0, 0.0), (reflectivity - 0.2) / 0.3);
+            }
+            // 高反射率：橙色到红色（强降水）
+            else if (reflectivity < 0.8) {
+              color = mix(vec3(1.0, 0.5, 0.0), vec3(1.0, 0.0, 0.0), (reflectivity - 0.5) / 0.3);
+            }
+            // 极高反射率：紫色（极强降水）
+            else {
+              color = mix(vec3(1.0, 0.0, 0.0), vec3(0.5, 0.0, 0.5), (reflectivity - 0.8) / 0.2);
+            }
+            
+            // 应用筛选阈值：反射率低于阈值的体素将被隐藏
+            if (reflectivity < u_filterThreshold) {
+              material.alpha = 0.0;
+              return;
+            }
+            
+            // 应用强度倍数
+            color *= u_intensity;
+            
+            // 应用透明度
+            float finalAlpha = alpha * u_opacity;
+            
+            // 考虑光线传播距离（模拟体积散射）
+            float thickness = fsInput.voxel.travelDistance * 0.1;
+            finalAlpha = 1.0 - pow(1.0 - finalAlpha, thickness);
+            
+            material.diffuse = color;
+            material.alpha = finalAlpha;
+          }
+        `,
+        uniforms: {
+          u_intensity: {
+            type: Cesium.UniformType.FLOAT,
+            value: viewModel.intensity
+          },
+          u_opacity: {
+            type: Cesium.UniformType.FLOAT,
+            value: viewModel.opacity
+          },
+          u_filterThreshold: {
+            type: Cesium.UniformType.FLOAT,
+            value: viewModel.filterThreshold
+          }
+        }
+      });
+    }
+
+    // 更新裁剪平面
+    function updateClippingPlanes() {
+      if (!voxelPrimitive) {
+        return;
+      }
+      
+      // 检查是否有任何裁剪方向启用（值不为0表示启用）
+      const hasAnyClipping = viewModel.clippingEnabled && 
+                            (Math.abs(viewModel.clipX) > 0.001 || 
+                             Math.abs(viewModel.clipY) > 0.001 || 
+                             Math.abs(viewModel.clipZ) > 0.001);
+      
+      if (!hasAnyClipping) {
+        if (voxelPrimitive.clippingPlanes) {
+          voxelPrimitive.clippingPlanes.enabled = false;
+        }
+        scene.requestRender();
+        return;
+      }
+      
+      // 创建裁剪平面集合（如果不存在）
+      if (!voxelPrimitive.clippingPlanes) {
+        voxelPrimitive.clippingPlanes = new Cesium.ClippingPlaneCollection({
+          planes: [],
+          unionClippingRegions: false,
+          edgeWidth: 1.0,
+          edgeColor: Cesium.Color.WHITE
+        });
+      }
+      
+      const clippingPlanes = voxelPrimitive.clippingPlanes;
+      clippingPlanes.enabled = true;
+      
+      // 清空现有平面
+      clippingPlanes.removeAll();
+      
+      // 在局部坐标系中创建裁剪平面
+      // VoxelPrimitive 的局部坐标系是 [-1, 1] 的立方体
+      
+      // X 轴裁剪（值不为0时自动启用）
+      if (Math.abs(viewModel.clipX) > 0.001) {
+        const xNormal = Cesium.Cartesian3.UNIT_X.clone();
+        const xDistance = -viewModel.clipX;
+        const xPlane = new Cesium.ClippingPlane(xNormal, xDistance);
+        clippingPlanes.add(xPlane);
+      }
+      
+      // Y 轴裁剪（值不为0时自动启用）
+      if (Math.abs(viewModel.clipY) > 0.001) {
+        const yNormal = Cesium.Cartesian3.UNIT_Y.clone();
+        const yDistance = -viewModel.clipY;
+        const yPlane = new Cesium.ClippingPlane(yNormal, yDistance);
+        clippingPlanes.add(yPlane);
+      }
+      
+      // Z 轴裁剪（值不为0时自动启用）
+      if (Math.abs(viewModel.clipZ) > 0.001) {
+        const zNormal = Cesium.Cartesian3.UNIT_Z.clone();
+        const zDistance = -viewModel.clipZ;
+        const zPlane = new Cesium.ClippingPlane(zNormal, zDistance);
+        clippingPlanes.add(zPlane);
+      }
+      
+      scene.requestRender();
+    }
+
+    // 创建体素图元
+    function createVoxelPrimitive() {
+      // 移除旧的 primitive
+      if (voxelPrimitive) {
+        scene.primitives.remove(voxelPrimitive);
+      }
+      
+      // 确定形状类型
+      let shapeType;
+      switch(viewModel.shape) {
+        case 'ELLIPSOID':
+          shapeType = Cesium.VoxelShapeType.ELLIPSOID;
+          break;
+        case 'CYLINDER':
+          shapeType = Cesium.VoxelShapeType.CYLINDER;
+          break;
+        case 'BOX':
+        default:
+          shapeType = Cesium.VoxelShapeType.BOX;
+          break;
+      }
+      
+      // 创建数据提供者（使用当前随机种子）
+      currentProvider = new WeatherRadarVoxelProvider(shapeType, randomSeed);
+      
+      // 创建自定义着色器
+      const customShader = createRadarShader();
+      
+      // 创建空间变换矩阵
+      const center = Cesium.Cartesian3.fromDegrees(116.3974, 39.9093, 5000);
+      const modelMatrix = Cesium.Transforms.eastNorthUpToFixedFrame(center);
+      
+      // 缩放矩阵（100km x 100km x 20km）
+      const scale = new Cesium.Cartesian3(50000, 50000, 10000);
+      const scaleMatrix = Cesium.Matrix4.fromScale(scale);
+      Cesium.Matrix4.multiply(modelMatrix, scaleMatrix, modelMatrix);
+      
+      // 创建 VoxelPrimitive
+      voxelPrimitive = new Cesium.VoxelPrimitive({
+        provider: currentProvider,
+        customShader: customShader,
+        modelMatrix: modelMatrix,
+        screenSpaceError: viewModel.screenSpaceError,
+        stepSize: viewModel.stepSize,
+        nearestSampling: viewModel.nearestSampling
+      });
+      
+      scene.primitives.add(voxelPrimitive);
+      
+      // 启用深度测试
+      viewer.scene.globe.depthTestAgainstTerrain = true;
+      console.log('[气象雷达] 深度测试已启用');
+      
+      // 应用裁剪平面
+      updateClippingPlanes();
+      
+      // 缩放到边界
+      viewer.camera.flyToBoundingSphere(voxelPrimitive.boundingSphere, {
+        duration: 2.0
+      });
+      
+      console.log('[气象雷达] 体素图元创建成功');
+    }
+    
+    // 重新生成随机数据
+    function regenerateRandomData() {
+      randomSeed = Math.random() * 10000;
+      console.log('[气象雷达] 重新生成随机数据，种子:', randomSeed);
+      createVoxelPrimitive();
+    }
+
+    // 创建 dat.gui 控制面板
+    const gui = new dat.GUI({ autoPlace: true });
+    gui.domElement.style.position = 'absolute';
+    gui.domElement.style.top = '10px';
+    gui.domElement.style.left = '10px';
+    gui.domElement.style.zIndex = '1000';
+
+    // 添加启用开关
+    gui.add(viewModel, 'enabled')
+      .name('启用体素渲染')
+      .onChange(function(value) {
+        if (voxelPrimitive) {
+          voxelPrimitive.show = value;
+          scene.requestRender();
+        }
+      });
+
+    // 添加形状选择器
+    gui.add(viewModel, 'shape', ['BOX', 'ELLIPSOID', 'CYLINDER'])
+      .name('整体形状')
+      .onChange(function(value) {
+        createVoxelPrimitive();
+      });
+
+    // 添加屏幕空间误差控制器
+    gui.add(viewModel, 'screenSpaceError', 0.5, 10.0)
+      .name('屏幕空间误差')
+      .step(0.5)
+      .onChange(function(value) {
+        if (voxelPrimitive) {
+          voxelPrimitive.screenSpaceError = value;
+          scene.requestRender();
+        }
+      });
+
+    // 添加步长控制器
+    gui.add(viewModel, 'stepSize', 0.5, 5.0)
+      .name('光线步长')
+      .step(0.1)
+      .onChange(function(value) {
+        if (voxelPrimitive) {
+          voxelPrimitive.stepSize = value;
+          scene.requestRender();
+        }
+      });
+
+    // 添加插值方法开关
+    gui.add(viewModel, 'nearestSampling')
+      .name('邻近插值')
+      .onChange(function(value) {
+        if (voxelPrimitive) {
+          voxelPrimitive.nearestSampling = value;
+          scene.requestRender();
+        }
+      });
+
+    // 添加强度控制器
+    gui.add(viewModel, 'intensity', 0.1, 3.0)
+      .name('强度倍数')
+      .step(0.1)
+      .onChange(function(value) {
+        if (voxelPrimitive && voxelPrimitive.customShader) {
+          voxelPrimitive.customShader.uniforms.u_intensity.value = value;
+          scene.requestRender();
+        }
+      });
+
+    // 添加透明度控制器
+    gui.add(viewModel, 'opacity', 0.0, 1.0)
+      .name('透明度')
+      .step(0.05)
+      .onChange(function(value) {
+        if (voxelPrimitive && voxelPrimitive.customShader) {
+          voxelPrimitive.customShader.uniforms.u_opacity.value = value;
+          scene.requestRender();
+        }
+      });
+
+    // 添加筛选阈值控制器
+    gui.add(viewModel, 'filterThreshold', 0.0, 1.0)
+      .name('筛选阈值')
+      .step(0.01)
+      .onChange(function(value) {
+        if (voxelPrimitive && voxelPrimitive.customShader) {
+          voxelPrimitive.customShader.uniforms.u_filterThreshold.value = value;
+          scene.requestRender();
+        }
+      });
+
+    // 添加裁剪功能组
+    const clippingFolder = gui.addFolder('裁剪功能');
+    clippingFolder.open();
+    
+    // 添加裁剪总开关
+    clippingFolder.add(viewModel, 'clippingEnabled')
+      .name('启用裁剪')
+      .onChange(function(value) {
+        updateClippingPlanes();
+      });
+    
+    // 添加 X 轴裁剪位置（值不为0时自动启用裁剪）
+    clippingFolder.add(viewModel, 'clipX', -1.0, 1.0)
+      .name('X轴裁剪位置')
+      .step(0.01)
+      .onChange(function(value) {
+        updateClippingPlanes();
+      });
+    
+    // 添加 Y 轴裁剪位置（值不为0时自动启用裁剪）
+    clippingFolder.add(viewModel, 'clipY', -1.0, 1.0)
+      .name('Y轴裁剪位置')
+      .step(0.01)
+      .onChange(function(value) {
+        updateClippingPlanes();
+      });
+    
+    // 添加 Z 轴裁剪位置（值不为0时自动启用裁剪）
+    clippingFolder.add(viewModel, 'clipZ', -1.0, 1.0)
+      .name('Z轴裁剪位置')
+      .step(0.01)
+      .onChange(function(value) {
+        updateClippingPlanes();
+      });
+    
+    // 添加随机数据生成按钮
+    gui.add({ regenerate: regenerateRandomData }, 'regenerate')
+      .name('重新生成随机数据');
+
+    // 初始化
+    console.log('[气象雷达] 初始化体素渲染...');
+    createVoxelPrimitive();
+
+    // 设置初始相机位置
+    viewer.camera.setView({
+      destination: Cesium.Cartesian3.fromDegrees(116.3974, 39.9093, 50000),
+      orientation: {
+        heading: Cesium.Math.toRadians(0.0),
+        pitch: Cesium.Math.toRadians(-45.0),
+        roll: 0.0
+      }
+    });
+  </script>
+</body>
+</html>
+

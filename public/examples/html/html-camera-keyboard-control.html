@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cesium 相机键盘控制</title>
+  <style>
+    body, html {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: Arial, sans-serif;
+      overflow: hidden;
+    }
+    
+    .cesium-container {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    .info-panel {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      background: rgba(42, 42, 42, 0.9);
+      color: white;
+      padding: 15px;
+      border-radius: 5px;
+      z-index: 1000;
+      max-width: 300px;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+    }
+
+    .info-panel h3 {
+      margin: 0 0 15px 0;
+      font-size: 16px;
+      color: #4fc3f7;
+      border-bottom: 1px solid #555;
+      padding-bottom: 8px;
+    }
+
+    .info-panel p {
+      margin: 10px 0 5px 0;
+      font-size: 14px;
+      font-weight: bold;
+    }
+
+    .info-panel table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+
+    .info-panel table td {
+      padding: 5px 0;
+      border-bottom: 1px solid #555;
+    }
+
+    .info-panel table td:first-child {
+      text-align: right;
+      width: 50px;
+      color: #4fc3f7;
+      font-weight: bold;
+    }
+
+    .info-panel table td:last-child {
+      padding-left: 10px;
+    }
+
+    .status-panel {
+      position: absolute;
+      bottom: 10px;
+      left: 10px;
+      background: rgba(42, 42, 42, 0.9);
+      color: white;
+      padding: 10px;
+      border-radius: 5px;
+      z-index: 1000;
+      font-size: 12px;
+      min-width: 200px;
+    }
+
+    .status-panel .status-item {
+      margin: 5px 0;
+      line-height: 1.5;
+    }
+
+    .status-panel .key-pressed {
+      color: #4fc3f7;
+      font-weight: bold;
+    }
+  </style>
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+</head>
+<body>
+  <div id="cesiumContainer" class="cesium-container"></div>
+  
+  <div class="info-panel">
+    <h3>键盘控制说明</h3>
+    <p>提示：</p>
+    <table>
+      <tbody>
+        <tr>
+          <td>Q键：</td>
+          <td>上移</td>
+        </tr>
+        <tr>
+          <td>E键：</td>
+          <td>下移</td>
+        </tr>
+        <tr>
+          <td>W键：</td>
+          <td>前进</td>
+        </tr>
+        <tr>
+          <td>S键：</td>
+          <td>后退</td>
+        </tr>
+        <tr>
+          <td>A键：</td>
+          <td>左移</td>
+        </tr>
+        <tr>
+          <td>D键：</td>
+          <td>右移</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="status-panel">
+    <div class="status-item">当前按键状态：<span id="keyStatus" class="key-pressed">无</span></div>
+  </div>
+
+  <script>
+    // 初始化 Cesium Viewer
+    const viewer = new Cesium.Viewer('cesiumContainer', {
+      geocoder: false,
+      homeButton: false,
+      infoBox: false,
+      sceneModePicker: false,
+      selectionIndicator: false,
+      navigationHelpButton: false,
+    });
+
+    // 初始化相机位置
+    viewer.camera.setView({
+      destination: Cesium.Cartesian3.fromDegrees(116.3974, 39.9093, 50000),
+      orientation: {
+        heading: Cesium.Math.toRadians(0.0),
+        pitch: Cesium.Math.toRadians(-45.0),
+        roll: 0.0
+      }
+    });
+
+    // 确保窗口获得焦点（用于键盘事件）
+    window.focus();
+    
+    // 点击场景时确保获得焦点
+    viewer.cesiumWidget.canvas.addEventListener('click', function() {
+      window.focus();
+      viewer.cesiumWidget.canvas.focus();
+    });
+
+    // 键盘控制参数
+    const keys = {
+      w: false,
+      s: false,
+      a: false,
+      d: false,
+      q: false,
+      e: false
+    };
+
+    // 键盘按下事件 - 监听 window 和 document
+    function handleKeyDown(event) {
+      const key = event.key.toLowerCase();
+      if (keys.hasOwnProperty(key)) {
+        keys[key] = true;
+        updateKeyStatus();
+        event.preventDefault();
+        event.stopPropagation();
+        return false;
+      }
+    }
+
+    function handleKeyUp(event) {
+      const key = event.key.toLowerCase();
+      if (keys.hasOwnProperty(key)) {
+        keys[key] = false;
+        updateKeyStatus();
+        event.preventDefault();
+        event.stopPropagation();
+        return false;
+      }
+    }
+
+    // 在多个地方监听键盘事件
+    window.addEventListener('keydown', handleKeyDown, true);
+    window.addEventListener('keyup', handleKeyUp, true);
+    document.addEventListener('keydown', handleKeyDown, true);
+    document.addEventListener('keyup', handleKeyUp, true);
+    
+    // 也在 canvas 上监听（如果可能）
+    viewer.cesiumWidget.canvas.addEventListener('keydown', handleKeyDown, true);
+    viewer.cesiumWidget.canvas.addEventListener('keyup', handleKeyUp, true);
+
+    // 更新按键状态显示
+    function updateKeyStatus() {
+      const pressedKeys = [];
+      if (keys.w) pressedKeys.push('W');
+      if (keys.s) pressedKeys.push('S');
+      if (keys.a) pressedKeys.push('A');
+      if (keys.d) pressedKeys.push('D');
+      if (keys.q) pressedKeys.push('Q');
+      if (keys.e) pressedKeys.push('E');
+      
+      const keyStatusEl = document.getElementById('keyStatus');
+      if (pressedKeys.length > 0) {
+        keyStatusEl.textContent = pressedKeys.join(' + ');
+      } else {
+        keyStatusEl.textContent = '无';
+      }
+    }
+
+    // 获取地球椭球体对象
+    const ellipsoid = viewer.scene.globe.ellipsoid;
+
+    // 创建临时向量对象用于计算（使用 let 以便在函数中重新赋值）
+    let moveScratch = new Cesium.Cartesian3();
+    let directionScratch = new Cesium.Cartesian3();
+
+    // 计算相机移动方向函数（参考SuperMap3D示例）
+    // 将相机方向投影到地球表面，实现沿地球表面的前后移动
+    function computeDirection(preDirection, cameraPosition) {
+      // 创建椭球体切平面
+      const tangentPlane = new Cesium.EllipsoidTangentPlane(cameraPosition, ellipsoid);
+      
+      // 将方向向量按比例缩放
+      moveScratch = Cesium.Cartesian3.multiplyByScalar(preDirection, 0.1, moveScratch);
+      
+      // 计算新的位置
+      Cesium.Cartesian3.add(cameraPosition, moveScratch, moveScratch);
+      
+      // 将3D点投影到切平面上
+      const projectPoint2D = tangentPlane.projectPointOntoPlane(moveScratch);
+      
+      // 将2D点投影回椭球体表面
+      const projectPoint3D = tangentPlane.projectPointOntoEllipsoid(projectPoint2D);
+      
+      // 将相机位置投影到切平面
+      const origin2D = tangentPlane.projectPointOntoPlane(cameraPosition);
+      
+      // 将原点投影回椭球体表面
+      const origin3D = tangentPlane.projectPointOntoEllipsoid(origin2D);
+      
+      // 计算移动方向向量
+      const direction = Cesium.Cartesian3.subtract(projectPoint3D, origin3D, directionScratch);
+      
+      // 标准化方向向量
+      Cesium.Cartesian3.normalize(direction, direction);
+      
+      return direction;
+    }
+
+    // 监听时钟tick事件，实现相机移动（参考SuperMap3D示例）
+    viewer.clock.onTick.addEventListener(function(clock) {
+      const camera = viewer.camera;
+      const cameraPosition = camera.position;
+      
+      // 如果没有按键按下，不移动
+      if (!keys.w && !keys.s && !keys.a && !keys.d && !keys.q && !keys.e) {
+        return;
+      }
+
+      // 根据相机到椭球体表面的距离调整移动速度
+      const cameraHeight = ellipsoid.cartesianToCartographic(camera.position).height;
+      // 移动速率：高度越高，移动速度越快
+      const moveRate = cameraHeight / 100.0;
+      
+      // 如果高度太小，使用固定速度
+      const finalMoveRate = moveRate < 10 ? 10 : moveRate;
+
+      let direction;
+
+      // W键：前进（沿地球表面向前）
+      if (keys.w) {
+        direction = computeDirection(camera.direction, cameraPosition);
+        camera.move(direction, finalMoveRate);
+      }
+
+      // S键：后退（沿地球表面向后）
+      if (keys.s) {
+        direction = computeDirection(camera.direction, cameraPosition);
+        camera.move(direction, -finalMoveRate);
+      }
+
+      // A键：左移
+      if (keys.a) {
+        camera.moveLeft(finalMoveRate);
+      }
+
+      // D键：右移
+      if (keys.d) {
+        camera.moveRight(finalMoveRate);
+      }
+
+      // Q键：上移
+      if (keys.q) {
+        camera.moveUp(finalMoveRate);
+      }
+
+      // E键：下移
+      if (keys.e) {
+        camera.moveDown(finalMoveRate);
+      }
+    });
+
+    // 防止页面失去焦点时停止动画
+    window.addEventListener('blur', function() {
+      // 重置所有按键状态
+      Object.keys(keys).forEach(key => {
+        keys[key] = false;
+      });
+      updateKeyStatus();
+    });
+
+    // 当窗口重新获得焦点时，尝试让 canvas 获得焦点
+    window.addEventListener('focus', function() {
+      setTimeout(function() {
+        viewer.cesiumWidget.canvas.focus();
+      }, 100);
+    });
+
+    // 页面加载完成后尝试获得焦点
+    window.addEventListener('load', function() {
+      setTimeout(function() {
+        window.focus();
+        viewer.cesiumWidget.canvas.focus();
+      }, 500);
+    });
+
+  </script>
+</body>
+</html>
+

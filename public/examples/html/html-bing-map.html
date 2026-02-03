@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cesium Bing 地图示例</title>
+  <style>
+    body, html {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: Arial, sans-serif;
+      overflow: hidden;
+    }
+    
+    .cesium-container {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+  </style>
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+  <script src="https://cdn.bootcdn.net/ajax/libs/dat-gui/0.7.9/dat.gui.min.js"></script>
+</head>
+<body>
+  <div id="cesiumContainer" class="cesium-container"></div>
+  <script>
+    // 初始化 Cesium Viewer
+    const viewer = new Cesium.Viewer('cesiumContainer', {
+      geocoder: false,
+      homeButton: false,
+      infoBox: false,
+      sceneModePicker: false,
+      selectionIndicator: false,
+      navigationHelpButton: false,
+    });
+
+    // 获取场景对象
+    const scene = viewer.scene;
+
+    // Bing 地图控制参数
+    const viewModel = {
+      mapType: '卫星影像',
+      showImagery: true,
+      imageryAlpha: 1.0
+    };
+
+    // 当前影像图层
+    let currentImageryLayer = null;
+
+    // Bing 地图四叉树编码转换函数
+    function tileXYToQuadKey(x, y, z) {
+      let quadKey = '';
+      for (let i = z; i > 0; i--) {
+        let bit = 0;
+        const mask = 1 << (i - 1);
+        if ((x & mask) !== 0) {
+          bit++;
+        }
+        if ((y & mask) !== 0) {
+          bit += 2;
+        }
+        quadKey += bit.toString();
+      }
+      return quadKey;
+    }
+
+    // 创建 Bing 地图影像图层
+    function createBingLayer(mapType) {
+      let url = '';
+      let subdomains = ['0', '1', '2', '3'];
+      
+      switch(mapType) {
+        case '卫星影像':
+          // Bing 卫星影像
+          url = 'http://ecn.t{s}.tiles.virtualearth.net/tiles/a{q}.jpeg?g=1';
+          break;
+        case '街道':
+          // Bing 街道地图
+          url = 'https://t{s}.dynamic.tiles.ditu.live.com/comp/ch/{q}?mkt=zh-CN&ur=CN&it=G,RL&n=z&og=804&cstl=vb';
+          break;
+        case '暗色街道':
+          // Bing 暗色街道
+          url = 'https://t{s}.dynamic.tiles.ditu.live.com/comp/ch/{q}?mkt=zh-CN&ur=cn&it=G,RL&n=z&og=804&cstl=vbd';
+          break;
+        default:
+          url = 'http://ecn.t0.tiles.virtualearth.net/tiles/a{q}.jpeg?g=1';
+      }
+
+      // 自定义 URL 模板处理函数
+      return new Cesium.UrlTemplateImageryProvider({
+        url: url,
+        subdomains: subdomains,
+        maximumLevel: 18,
+        customTags: {
+          q: function(imageryProvider, x, y, level) {
+            return tileXYToQuadKey(x, y, level);
+          }
+        }
+      });
+    }
+
+    // 初始化 Bing 地图图层
+    function initBingMap() {
+      // 清除默认影像图层
+      viewer.imageryLayers.removeAll();
+
+      // 创建 Bing 地图影像图层
+      const provider = createBingLayer(viewModel.mapType);
+      currentImageryLayer = viewer.imageryLayers.addImageryProvider(provider);
+
+      // 应用初始设置
+      applyImagerySettings();
+    }
+
+    // 应用影像图层设置
+    function applyImagerySettings() {
+      if (currentImageryLayer) {
+        currentImageryLayer.show = viewModel.showImagery;
+        currentImageryLayer.alpha = viewModel.imageryAlpha;
+      }
+    }
+
+    // 切换地图类型
+    function switchMapType(mapType) {
+      if (currentImageryLayer) {
+        viewer.imageryLayers.remove(currentImageryLayer);
+      }
+      
+      const provider = createBingLayer(mapType);
+      currentImageryLayer = viewer.imageryLayers.addImageryProvider(provider);
+      applyImagerySettings();
+    }
+
+    // 创建 dat.gui 控制面板
+    const gui = new dat.GUI({ autoPlace: true });
+    gui.domElement.style.position = 'absolute';
+    gui.domElement.style.top = '10px';
+    gui.domElement.style.left = '10px';
+    gui.domElement.style.zIndex = '1000';
+
+    // 添加地图类型选择器
+    gui.add(viewModel, 'mapType', ['卫星影像', '街道', '暗色街道'])
+      .name('地图类型')
+      .onChange(function(value) {
+        switchMapType(value);
+      });
+
+    // 添加影像显示开关
+    gui.add(viewModel, 'showImagery')
+      .name('显示影像')
+      .onChange(function(value) {
+        applyImagerySettings();
+      });
+
+    // 添加透明度控制器
+    gui.add(viewModel, 'imageryAlpha', 0.0, 1.0)
+      .name('透明度')
+      .step(0.01)
+      .onChange(function(value) {
+        applyImagerySettings();
+      });
+
+    // 初始化 Bing 地图图层
+    initBingMap();
+
+    // 设置初始相机位置
+    viewer.camera.setView({
+      destination: Cesium.Cartesian3.fromDegrees(116.3974, 39.9093, 100000),
+      orientation: {
+        heading: Cesium.Math.toRadians(0.0),
+        pitch: Cesium.Math.toRadians(-45.0),
+        roll: 0.0
+      }
+    });
+  </script>
+</body>
+</html>
+

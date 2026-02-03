@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cesium 颜色矫正示例</title>
+  <style>
+    body, html {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: Arial, sans-serif;
+      overflow: hidden;
+    }
+    
+    .cesium-container {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+  </style>
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+  <script src="https://cdn.bootcdn.net/ajax/libs/dat-gui/0.7.9/dat.gui.min.js"></script>
+</head>
+<body>
+  <div id="cesiumContainer" class="cesium-container"></div>
+  <script>
+    // 初始化 Cesium Viewer
+    const viewer = new Cesium.Viewer('cesiumContainer', {
+      geocoder: false,
+      homeButton: false,
+      infoBox: false,
+      sceneModePicker: false,
+      selectionIndicator: false,
+      navigationHelpButton: false,
+    });
+
+    // 获取场景对象
+    const scene = viewer.scene;
+
+    // 颜色矫正参数
+    const viewModel = {
+      show: true,        // 是否启用颜色校正
+      brightness: 0,     // 亮度：-1到1，默认0
+      contrast: 0,       // 对比度：-1到1，默认0
+      hue: 0,           // 色调：-180到180，默认0
+      saturation: 0,    // 饱和度：-1到1，默认0
+      gamma: 0,         // 伽马：-1到1，默认0
+    };
+
+    // 创建颜色矫正着色器
+    const fragmentShader = `
+      uniform sampler2D colorTexture;
+      in vec2 v_textureCoordinates;
+      uniform float brightness;
+      uniform float contrast;
+      uniform float hue;
+      uniform float saturation;
+      uniform float gamma;
+      
+      // RGB转HSV
+      vec3 rgb2hsv(vec3 c) {
+        vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+        vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
+        vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
+        float d = q.x - min(q.w, q.y);
+        float e = 1.0e-10;
+        return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+      }
+      
+      // HSV转RGB
+      vec3 hsv2rgb(vec3 c) {
+        vec4 K = vec4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
+        vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
+        return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
+      }
+      
+      void main() {
+        vec4 color = texture(colorTexture, v_textureCoordinates);
+        
+        // 亮度调整：brightness=0表示不变，>0变亮，<0变暗
+        color.rgb += brightness;
+        
+        // 对比度调整：contrast=0表示不变，>0提高对比度，<0降低对比度
+        color.rgb = (color.rgb - 0.5) * (1.0 + contrast) + 0.5;
+        
+        // 转换为HSV进行色调和饱和度调整
+        vec3 hsv = rgb2hsv(color.rgb);
+        
+        // 色调调整：hue范围-180到180度，转换为0-1
+        hsv.x = mod(hsv.x + hue / 360.0, 1.0);
+        
+        // 饱和度调整：saturation=0表示不变，>0提高饱和度，<0降低饱和度
+        hsv.y = clamp(hsv.y * (1.0 + saturation), 0.0, 1.0);
+        
+        // 转换回RGB
+        color.rgb = hsv2rgb(hsv);
+        
+        // 伽马调整：gamma=0表示不变，>0提高，<0降低
+        float gammaValue = 1.0 + gamma;
+        color.rgb = pow(color.rgb, vec3(1.0 / gammaValue));
+        
+        // 限制颜色范围
+        color.rgb = clamp(color.rgb, 0.0, 1.0);
+        
+        out_FragColor = color;
+      }
+    `;
+
+    // 创建后处理阶段
+    const colorCorrectionStage = new Cesium.PostProcessStage({
+      fragmentShader: fragmentShader,
+      uniforms: {
+        brightness: function() {
+          return viewModel.brightness;
+        },
+        contrast: function() {
+          return viewModel.contrast;
+        },
+        hue: function() {
+          return viewModel.hue;
+        },
+        saturation: function() {
+          return viewModel.saturation;
+        },
+        gamma: function() {
+          return viewModel.gamma;
+        }
+      },
+      enabled: viewModel.show
+    });
+
+    // 添加到场景的后处理阶段
+    scene.postProcessStages.add(colorCorrectionStage);
+
+    // 创建 dat.gui 控制面板
+    const gui = new dat.GUI({ autoPlace: true });
+    gui.domElement.style.position = 'absolute';
+    gui.domElement.style.top = '10px';
+    gui.domElement.style.left = '10px';
+    gui.domElement.style.zIndex = '1000';
+
+    // 添加颜色校正开关
+    gui.add(viewModel, 'show')
+      .name('颜色校正')
+      .onChange(function(value) {
+        colorCorrectionStage.enabled = value;
+        scene.requestRender();
+      });
+
+    // 添加亮度控制器（范围-1到1，默认0）
+    gui.add(viewModel, 'brightness', -1.0, 1.0)
+      .name('亮度')
+      .step(0.01)
+      .onChange(function(value) {
+        scene.requestRender();
+      });
+
+    // 添加对比度控制器（范围-1到1，默认0）
+    gui.add(viewModel, 'contrast', -1.0, 1.0)
+      .name('对比度')
+      .step(0.01)
+      .onChange(function(value) {
+        scene.requestRender();
+      });
+
+    // 添加色调控制器（范围-180到180，默认0）
+    gui.add(viewModel, 'hue', -180, 180)
+      .name('色调')
+      .step(1)
+      .onChange(function(value) {
+        scene.requestRender();
+      });
+
+    // 添加饱和度控制器（范围-1到1，默认0）
+    gui.add(viewModel, 'saturation', -1.0, 1.0)
+      .name('饱和度')
+      .step(0.01)
+      .onChange(function(value) {
+        scene.requestRender();
+      });
+
+    // 添加伽马控制器（范围-1到1，默认0）
+    gui.add(viewModel, 'gamma', -1.0, 1.0)
+      .name('伽马')
+      .step(0.01)
+      .onChange(function(value) {
+        scene.requestRender();
+      });
+
+    // 添加重置按钮
+    const resetFunction = function() {
+      viewModel.brightness = 0;
+      viewModel.contrast = 0;
+      viewModel.hue = 0;
+      viewModel.saturation = 0;
+      viewModel.gamma = 0;
+      gui.updateDisplay();
+      scene.requestRender();
+    };
+    gui.add({ reset: resetFunction }, 'reset').name('重置');
+
+    // 设置相机位置
+    viewer.camera.setView({
+      destination: Cesium.Cartesian3.fromDegrees(116.3974, 39.9093, 100000),
+      orientation: {
+        heading: Cesium.Math.toRadians(0.0),
+        pitch: Cesium.Math.toRadians(-45.0),
+        roll: 0.0
+      }
+    });
+  </script>
+</body>
+</html>
+

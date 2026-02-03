@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cesium WMTS 服务示例</title>
+  <style>
+    body, html {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: Arial, sans-serif;
+      overflow: hidden;
+    }
+    
+    .cesium-container {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+  </style>
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+  <script src="https://cdn.bootcdn.net/ajax/libs/dat-gui/0.7.9/dat.gui.min.js"></script>
+</head>
+<body>
+  <div id="cesiumContainer" class="cesium-container"></div>
+  <script>
+    // 初始化 Cesium Viewer
+    const viewer = new Cesium.Viewer('cesiumContainer', {
+      geocoder: false,
+      homeButton: false,
+      infoBox: false,
+      sceneModePicker: false,
+      selectionIndicator: false,
+      navigationHelpButton: false,
+    });
+
+    // WMTS 服务控制参数
+    const viewModel = {
+      wmtsUrl: 'http://60.205.217.7:8080/geoserver/gwc/service/wmts/rest/zdj-cs:cs-yhm/{style}/{TileMatrixSet}/{TileMatrix}/{TileRow}/{TileCol}?format=image/png',
+      layer: 'zdj-cs:cs-yhm',
+      style: '',
+      showWMTS: true,
+      wmtsAlpha: 1.0
+    };
+
+    // 当前 WMTS 图层
+    let currentWMTSLayer = null;
+
+    // 创建 WMTS 图层
+    function createWMTSLayer() {
+      try {
+        const wmtsProvider = new Cesium.WebMapTileServiceImageryProvider({
+          url: viewModel.wmtsUrl,
+          layer: viewModel.layer,
+          style: viewModel.style || '',
+          format: 'image/png',
+          tileMatrixSetID: 'EPSG:4326',
+          tileMatrixLabels: [
+            'EPSG:4326:0', 'EPSG:4326:1', 'EPSG:4326:2',
+            'EPSG:4326:3', 'EPSG:4326:4', 'EPSG:4326:5', 'EPSG:4326:6',
+            'EPSG:4326:7', 'EPSG:4326:8', 'EPSG:4326:9', 'EPSG:4326:10',
+            'EPSG:4326:11', 'EPSG:4326:12', 'EPSG:4326:13', 'EPSG:4326:14',
+            'EPSG:4326:15', 'EPSG:4326:16', 'EPSG:4326:17', 'EPSG:4326:18'
+          ],
+          tilingScheme: new Cesium.GeographicTilingScheme({
+            numberOfLevelZeroTilesX: 2,
+            numberOfLevelZeroTilesY: 1
+          })
+        });
+
+        return wmtsProvider;
+      } catch (error) {
+        console.error('创建 WMTS 图层失败:', error);
+        alert('创建 WMTS 图层失败，请检查服务地址和图层名称是否正确。');
+        return null;
+      }
+    }
+
+    // 初始化 WMTS 图层
+    function initWMTSLayer() {
+      // 移除现有图层
+      if (currentWMTSLayer) {
+        viewer.imageryLayers.remove(currentWMTSLayer);
+        currentWMTSLayer = null;
+      }
+
+      if (viewModel.showWMTS) {
+        const provider = createWMTSLayer();
+        if (provider) {
+          currentWMTSLayer = viewer.imageryLayers.addImageryProvider(provider);
+          applyWMTSSettings();
+        }
+      }
+    }
+
+    // 应用 WMTS 图层设置
+    function applyWMTSSettings() {
+      if (currentWMTSLayer) {
+        currentWMTSLayer.show = viewModel.showWMTS;
+        currentWMTSLayer.alpha = viewModel.wmtsAlpha;
+      }
+    }
+
+    // 重新加载 WMTS 图层
+    function reloadWMTSLayer() {
+      initWMTSLayer();
+    }
+
+    // 创建 dat.gui 控制面板
+    const gui = new dat.GUI({ autoPlace: true });
+    gui.domElement.style.position = 'absolute';
+    gui.domElement.style.top = '10px';
+    gui.domElement.style.left = '10px';
+    gui.domElement.style.zIndex = '1000';
+
+    // 添加 WMTS URL 输入框
+    gui.add(viewModel, 'wmtsUrl')
+      .name('WMTS 服务地址')
+      .onChange(function(value) {
+        reloadWMTSLayer();
+      });
+
+    // 添加图层名称输入框
+    gui.add(viewModel, 'layer')
+      .name('图层名称')
+      .onChange(function(value) {
+        reloadWMTSLayer();
+      });
+
+    // 添加样式输入框
+    gui.add(viewModel, 'style')
+      .name('样式')
+      .onChange(function(value) {
+        reloadWMTSLayer();
+      });
+
+    // 添加显示开关
+    gui.add(viewModel, 'showWMTS')
+      .name('显示 WMTS')
+      .onChange(function(value) {
+        if (value) {
+          initWMTSLayer();
+        } else {
+          if (currentWMTSLayer) {
+            viewer.imageryLayers.remove(currentWMTSLayer);
+            currentWMTSLayer = null;
+          }
+        }
+      });
+
+    // 添加透明度控制器
+    gui.add(viewModel, 'wmtsAlpha', 0.0, 1.0)
+      .name('透明度')
+      .step(0.01)
+      .onChange(function(value) {
+        applyWMTSSettings();
+      });
+
+    // 初始化 WMTS 图层
+    initWMTSLayer();
+
+    // 设置初始相机位置
+    viewer.camera.setView({
+      destination: Cesium.Cartesian3.fromDegrees(116.3974, 39.9093, 100000),
+      orientation: {
+        heading: Cesium.Math.toRadians(0.0),
+        pitch: Cesium.Math.toRadians(-45.0),
+        roll: 0.0
+      }
+    });
+  </script>
+</body>
+</html>
+
+

@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cesium 量算示例</title>
+  <style>
+    body, html {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: Arial, sans-serif;
+      overflow: hidden;
+    }
+    
+    .cesium-container {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    .info-panel {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      background: rgba(42, 42, 42, 0.9);
+      color: white;
+      padding: 15px;
+      border-radius: 5px;
+      font-size: 12px;
+      z-index: 1000;
+      max-width: 300px;
+      max-height: 80vh;
+      overflow-y: auto;
+    }
+
+    .info-panel h3 {
+      margin: 0 0 10px 0;
+      font-size: 14px;
+      color: #4fc3f7;
+      border-bottom: 1px solid #555;
+      padding-bottom: 8px;
+    }
+
+    .info-panel .status {
+      margin: 5px 0;
+      padding: 5px;
+      border-radius: 3px;
+    }
+
+    .info-panel .info {
+      color: #aaa;
+    }
+
+    .info-panel .success {
+      color: #4CAF50;
+    }
+
+    .info-panel .error {
+      color: #f44336;
+    }
+
+    .info-panel .measure-result {
+      margin-top: 10px;
+      padding: 8px;
+      background: rgba(255, 255, 255, 0.1);
+      border-radius: 3px;
+      font-size: 11px;
+    }
+
+    .info-panel .measure-result .label {
+      color: #4fc3f7;
+      font-weight: bold;
+      margin-bottom: 5px;
+    }
+
+    .info-panel .measure-result .value {
+      color: #fff;
+      word-break: break-all;
+    }
+  </style>
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+  <script src="https://cdn.bootcdn.net/ajax/libs/dat-gui/0.7.9/dat.gui.min.js"></script>
+</head>
+<body>
+  <div id="cesiumContainer" class="cesium-container"></div>
+  <div class="info-panel">
+    <h3>量算工具</h3>
+    <div id="status" class="status info">选择测量模式</div>
+    <div id="measureResult" class="measure-result" style="display: none;"></div>
+  </div>
+  <script src="/examples/js/measurement-tool.js"></script>
+  <script>
+    // 初始化 Cesium Viewer
+    const viewer = new Cesium.Viewer('cesiumContainer', {
+      geocoder: false,
+      homeButton: false,
+      infoBox: false,
+      sceneModePicker: false,
+      selectionIndicator: false,
+      navigationHelpButton: false,
+    });
+
+        // 控制参数
+        const viewModel = {
+          measureMode: 'point', // 'point' 点, 'distance' 距离, 'component-distance' 分量距离, 'polyline' 折线, 'horizontal' 水平距离, 'vertical' 垂直距离, 'height' 高度, 'area' 面积, 'rectangle' 矩形, 'regular' 正多边形, 'circle' 圆形, 'triangle' 三角
+      lineColor: '#FFD700',
+      lineWidth: 2,
+      fillColor: '#FFD700',
+      fillAlpha: 0.3,
+      pointColor: '#FF0000',
+      pointSize: 10,
+      clampToGround: true,
+      showLabels: true
+    };
+
+    // 创建量算工具实例的函数
+    function createMeasurementTool() {
+      return new MeasurementTool(viewer, {
+        lineColor: Cesium.Color.fromCssColorString(viewModel.lineColor),
+        lineWidth: viewModel.lineWidth,
+        fillColor: Cesium.Color.fromCssColorString(viewModel.fillColor).withAlpha(viewModel.fillAlpha),
+        pointColor: Cesium.Color.fromCssColorString(viewModel.pointColor),
+        pointSize: viewModel.pointSize,
+        labelColor: Cesium.Color.WHITE,
+        labelOutlineColor: Cesium.Color.BLACK,
+        clampToGround: viewModel.clampToGround,
+        showLabels: viewModel.showLabels
+      });
+    }
+
+    let measurementTool = createMeasurementTool();
+
+    // 更新状态
+    function updateStatus(message, type = 'info') {
+      const statusEl = document.getElementById('status');
+      statusEl.textContent = message;
+      statusEl.className = 'status ' + type;
+    }
+
+    // 显示测量结果
+    function showMeasureResult(result) {
+      const resultEl = document.getElementById('measureResult');
+      if (result) {
+        resultEl.style.display = 'block';
+        resultEl.innerHTML = result;
+      } else {
+        resultEl.style.display = 'none';
+      }
+    }
+
+    // 开始测量（按 measurements 的模式：开启一次新的绘制，不清历史）
+    function startMeasure() {
+      // 结束上一次交互（不清结果）
+      measurementTool.stop();
+
+      // 设置完成回调
+      measurementTool.onComplete = (result) => {
+        if (!result || !result.completed) return; // 只处理完成的结果
+
+        switch (result.type) {
+          case 'point':
+            showMeasureResult(`
+              <div class="label">点坐标：</div>
+              <div class="value">
+                经度: ${result.longitude.toFixed(6)}°<br>
+                纬度: ${result.latitude.toFixed(6)}°<br>
+                高度: ${result.height.toFixed(2)} m
+              </div>
+            `);
+            updateStatus('点测量完成', 'success');
+            break;
+
+          case 'distance':
+            showMeasureResult(`
+              <div class="label">距离测量结果：</div>
+              <div class="value">
+                总距离: ${formatDistance(result.totalDistance)}<br>
+                分段数: ${result.segments}
+              </div>
+            `);
+            updateStatus('距离测量完成', 'success');
+            break;
+
+          case 'area':
+            showMeasureResult(`
+              <div class="label">面积测量结果：</div>
+              <div class="value">${formatArea(result.area)}</div>
+            `);
+            updateStatus('面积测量完成', 'success');
+            break;
+
+              case 'triangle':
+                showMeasureResult(`
+                  <div class="label">三角量算结果：</div>
+                  <div class="value">
+                    角度: ${result.angle.toFixed(2)}°<br>
+                    边长1: ${formatDistance(result.sides.side1)}<br>
+                    边长2: ${formatDistance(result.sides.side2)}<br>
+                    边长3: ${formatDistance(result.sides.side3)}
+                  </div>
+                `);
+                updateStatus('三角量算完成', 'success');
+                break;
+
+              case 'polyline':
+                showMeasureResult(`
+                  <div class="label">折线测量结果：</div>
+                  <div class="value">
+                    总距离: ${formatDistance(result.totalDistance || 0)}<br>
+                    点数: ${result.positions ? result.positions.length : 0}
+                  </div>
+                `);
+                updateStatus('折线测量完成', 'success');
+                break;
+
+              case 'height':
+                showMeasureResult(`
+                  <div class="label">高度测量结果：</div>
+                  <div class="value">
+                    高度差: ${formatDistance(result.heightDiff)}<br>
+                    起点高度: ${formatDistance(result.startHeight)}<br>
+                    终点高度: ${formatDistance(result.endHeight)}
+                  </div>
+                `);
+                updateStatus('高度测量完成', 'success');
+                break;
+
+              case 'rectangle':
+              case 'regular':
+                showMeasureResult(`
+                  <div class="label">${result.type === 'rectangle' ? '矩形' : '正多边形'}测量结果：</div>
+                  <div class="value">
+                    面积: ${formatArea(result.area)}<br>
+                    ${result.edge ? `边数: ${result.edge}` : ''}
+                  </div>
+                `);
+                updateStatus(`${result.type === 'rectangle' ? '矩形' : '正多边形'}测量完成`, 'success');
+                break;
+
+              case 'circle':
+                showMeasureResult(`
+                  <div class="label">圆形测量结果：</div>
+                  <div class="value">
+                    面积: ${formatArea(result.area)}
+                  </div>
+                `);
+                updateStatus('圆形测量完成', 'success');
+                break;
+
+              case 'component-distance':
+              case 'horizontal':
+              case 'vertical':
+                showMeasureResult(`
+                  <div class="label">${result.type === 'component-distance' ? '分量距离' : result.type === 'horizontal' ? '水平距离' : '垂直距离'}测量结果：</div>
+                  <div class="value">
+                    总距离: ${formatDistance(result.totalDistance || 0)}
+                  </div>
+                `);
+                updateStatus(`${result.type === 'component-distance' ? '分量距离' : result.type === 'horizontal' ? '水平距离' : '垂直距离'}测量完成`, 'success');
+                break;
+        }
+      };
+
+      switch(viewModel.measureMode) {
+        case 'point':
+          updateStatus('点测量：点击地图获取坐标', 'info');
+          measurementTool.startNew('point');
+          break;
+
+        case 'distance':
+          updateStatus('距离测量：点击地图设置起点，再次点击完成', 'info');
+          measurementTool.startNew('distance');
+          break;
+
+        case 'component-distance':
+          updateStatus('分量距离测量：点击地图设置起点，再次点击完成', 'info');
+          measurementTool.startNew('component-distance');
+          break;
+
+        case 'polyline':
+          updateStatus('折线测量：点击地图添加点，双击完成', 'info');
+          measurementTool.startNew('polyline');
+          break;
+
+        case 'horizontal':
+          updateStatus('水平距离测量：点击地图设置起点，再次点击完成', 'info');
+          measurementTool.startNew('horizontal');
+          break;
+
+        case 'vertical':
+          updateStatus('垂直距离测量：点击地图设置起点，再次点击完成', 'info');
+          measurementTool.startNew('vertical');
+          break;
+
+        case 'height':
+          updateStatus('高度测量：点击地图设置起点，再次点击完成', 'info');
+          measurementTool.startNew('height');
+          break;
+
+        case 'area':
+          updateStatus('面积测量：点击地图添加点，双击完成', 'info');
+          measurementTool.startNew('area');
+          break;
+
+        case 'rectangle':
+          updateStatus('矩形测量：点击地图设置中心点，再次点击完成', 'info');
+          measurementTool.startNew('rectangle');
+          break;
+
+        case 'regular':
+          updateStatus('正多边形测量：点击地图设置中心点，再次点击完成', 'info');
+          measurementTool.startNew('regular');
+          break;
+
+        case 'circle':
+          updateStatus('圆形测量：点击地图设置中心点，再次点击完成', 'info');
+          measurementTool.startNew('circle');
+          break;
+
+        case 'triangle':
+          updateStatus('三角量算：点击地图添加3个点（第二个点为顶点）', 'info');
+          measurementTool.startNew('triangle');
+          break;
+      }
+    }
+
+    // 格式化距离
+    function formatDistance(meters) {
+      if (meters >= 1000) {
+        return (meters / 1000).toFixed(2) + ' km';
+      }
+      return meters.toFixed(2) + ' m';
+    }
+
+    // 格式化面积
+    function formatArea(squareMeters) {
+      if (squareMeters >= 1000000) {
+        return (squareMeters / 1000000).toFixed(2) + ' km²';
+      } else if (squareMeters >= 10000) {
+        return (squareMeters / 10000).toFixed(2) + ' ha';
+      }
+      return squareMeters.toFixed(2) + ' m²';
+    }
+
+    // 清除测量
+    function clearMeasurement() {
+      if (measurementTool) {
+        measurementTool.clear(); // 清空所有历史结果
+      }
+      // 重新创建，确保样式生效
+      measurementTool = createMeasurementTool();
+      showMeasureResult(null);
+      updateStatus('已清除测量', 'info');
+    }
+
+    // 创建 dat.gui 控制面板
+    let gui = null;
+    try {
+      if (typeof dat !== 'undefined' && dat.GUI) {
+        gui = new dat.GUI({ autoPlace: true });
+        gui.domElement.style.position = 'absolute';
+        gui.domElement.style.top = '10px';
+        gui.domElement.style.left = '10px';
+        gui.domElement.style.zIndex = '1001';
+      } else {
+        console.error('dat.GUI 未加载，请检查脚本引用');
+        updateStatus('dat.GUI 未加载', 'error');
+      }
+    } catch (error) {
+      console.error('初始化 dat.GUI 失败:', error);
+      updateStatus('初始化控制面板失败', 'error');
+    }
+
+    if (!gui) {
+      // 如果 dat.gui 加载失败，显示错误信息
+      updateStatus('控制面板加载失败，请刷新页面', 'error');
+    }
+
+    if (gui) {
+          // 测量模式 - 选择后自动开始
+          gui.add(viewModel, 'measureMode', [
+            'point', 
+            'distance', 
+            'component-distance', 
+            'polyline', 
+            'horizontal', 
+            'vertical', 
+            'height', 
+            'area', 
+            'rectangle', 
+            'regular', 
+            'circle', 
+            'triangle'
+          ])
+            .name('测量模式')
+            .onChange(function(value) {
+              clearMeasurement();
+              // 自动开始测量
+              startMeasure();
+            });
+
+      // 清除按钮
+      gui.add({ clear: clearMeasurement }, 'clear')
+        .name('清除');
+
+      // 样式设置
+      const styleFolder = gui.addFolder('样式设置');
+      styleFolder.addColor(viewModel, 'lineColor')
+        .name('线条颜色')
+        .onChange(() => {
+          measurementTool.stop();
+          measurementTool = createMeasurementTool();
+          startMeasure();
+        });
+      styleFolder.add(viewModel, 'lineWidth', 1, 10)
+        .name('线条宽度')
+        .step(1)
+        .onChange(() => {
+          measurementTool.stop();
+          measurementTool = createMeasurementTool();
+          startMeasure();
+        });
+      styleFolder.addColor(viewModel, 'fillColor')
+        .name('填充颜色')
+        .onChange(() => {
+          measurementTool.stop();
+          measurementTool = createMeasurementTool();
+          startMeasure();
+        });
+      styleFolder.add(viewModel, 'fillAlpha', 0.0, 1.0)
+        .name('填充透明度')
+        .step(0.01)
+        .onChange(() => {
+          measurementTool.stop();
+          measurementTool = createMeasurementTool();
+          startMeasure();
+        });
+      styleFolder.addColor(viewModel, 'pointColor')
+        .name('点颜色')
+        .onChange(() => {
+          measurementTool.stop();
+          measurementTool = createMeasurementTool();
+          startMeasure();
+        });
+      styleFolder.add(viewModel, 'pointSize', 5, 20)
+        .name('点大小')
+        .step(1)
+        .onChange(() => {
+          measurementTool.stop();
+          measurementTool = createMeasurementTool();
+          startMeasure();
+        });
+      styleFolder.add(viewModel, 'clampToGround')
+        .name('贴地')
+        .onChange(() => {
+          measurementTool.stop();
+          measurementTool = createMeasurementTool();
+          startMeasure();
+        });
+      styleFolder.add(viewModel, 'showLabels')
+        .name('显示标签')
+        .onChange(() => {
+          measurementTool.stop();
+          measurementTool = createMeasurementTool();
+          startMeasure();
+        });
+    }
+
+    // 设置初始相机位置（北京）
+    viewer.camera.setView({
+      destination: Cesium.Cartesian3.fromDegrees(116.3974, 39.9093, 50000),
+      orientation: {
+        heading: Cesium.Math.toRadians(0.0),
+        pitch: Cesium.Math.toRadians(-45.0),
+        roll: 0.0
+      }
+    });
+
+    // 默认启动点测量
+    if (gui) {
+      startMeasure();
+    }
+  </script>
+</body>
+</html>

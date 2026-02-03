@@ -1,0 +1,755 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cesium WCS 服务示例</title>
+  <style>
+    body, html {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: Arial, sans-serif;
+      overflow: hidden;
+    }
+    
+    .cesium-container {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    .info-panel {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      background: rgba(42, 42, 42, 0.9);
+      color: white;
+      padding: 15px;
+      border-radius: 5px;
+      font-size: 12px;
+      z-index: 1000;
+      max-width: 400px;
+      max-height: 80vh;
+      overflow-y: auto;
+    }
+
+    .info-panel h3 {
+      margin: 0 0 10px 0;
+      font-size: 14px;
+      color: #4fc3f7;
+      border-bottom: 1px solid #555;
+      padding-bottom: 8px;
+    }
+
+    .info-panel .status {
+      margin: 5px 0;
+      padding: 5px;
+      border-radius: 3px;
+    }
+
+    .info-panel .loading {
+      color: #4CAF50;
+    }
+
+    .info-panel .error {
+      color: #f44336;
+    }
+
+    .info-panel .success {
+      color: #4CAF50;
+    }
+
+    .info-panel .query-result {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid #555;
+    }
+
+    .info-panel .query-result-item {
+      margin: 8px 0;
+      padding: 8px;
+      background: rgba(255, 255, 255, 0.1);
+      border-radius: 3px;
+      font-size: 11px;
+    }
+
+    .info-panel .query-result-item .time {
+      font-weight: bold;
+      color: #4fc3f7;
+      margin-bottom: 5px;
+    }
+
+    .info-panel .query-result-item .value {
+      color: #fff;
+    }
+
+    .info-panel .location {
+      margin: 5px 0;
+      font-size: 11px;
+      color: #aaa;
+    }
+  </style>
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+  <script src="https://cdn.bootcdn.net/ajax/libs/dat-gui/0.7.9/dat.gui.min.js"></script>
+</head>
+<body>
+  <div id="cesiumContainer" class="cesium-container"></div>
+  <div class="info-panel">
+    <h3>WCS 服务查询</h3>
+    <div id="status" class="status">点击地图查询数据</div>
+    <div id="location" class="location"></div>
+    <div id="queryResults" class="query-result"></div>
+  </div>
+  <script>
+    // 初始化 Cesium Viewer
+    const viewer = new Cesium.Viewer('cesiumContainer', {
+      geocoder: false,
+      homeButton: false,
+      infoBox: false,
+      sceneModePicker: false,
+      selectionIndicator: false,
+      navigationHelpButton: false,
+    });
+
+    // WCS 服务控制参数
+    const viewModel = {
+      wcsUrl: 'http://60.205.217.7:8080/geoserver/zdj/wcs',
+      coverageId: 'zdj__nc',
+      version: '2.0.1',
+      autoQuery: true,
+      // WMS 图层参数
+      wmsUrl: 'http://60.205.217.7:8080/geoserver/zdj/wms',
+      wmsLayer: 'zdj:nc',
+      showWMS: true,
+      wmsAlpha: 1.0,
+      wmsTime: '' // 当前选中的时间（将在加载时间点后设置）
+    };
+
+    // 当前 WMS 图层
+    let currentWMSLayer = null;
+    // 当前点击标记
+    let currentMarker = null;
+    // 查询结果
+    let queryResults = [];
+    // 所有可用的时间点
+    let availableTimePoints = [];
+
+    // 封装 WCS 请求方法
+    async function fetchWCS(url) {
+      try {
+        const response = await fetch(url);
+        if (!response.ok) {
+          throw new Error(`HTTP error! status: ${response.status}`);
+        }
+        const text = await response.text();
+        
+        // 如果是 XML，解析为 Document
+        if (response.headers.get('content-type')?.includes('xml')) {
+          const parser = new DOMParser();
+          return parser.parseFromString(text, 'text/xml');
+        }
+        
+        // 如果是文本数据，直接返回
+        return text.trim();
+      } catch (error) {
+        console.error('WCS 请求失败:', error);
+        throw error;
+      }
+    }
+
+    // DescribeCoverage 获取覆盖范围信息
+    async function describeCoverage(wcsUrl, coverageId, version) {
+      const describeUrl = new URL(wcsUrl);
+      describeUrl.searchParams.set('service', 'WCS');
+      describeUrl.searchParams.set('version', version);
+      describeUrl.searchParams.set('request', 'DescribeCoverage');
+      describeUrl.searchParams.set('coverageId', coverageId);
+
+      try {
+        const xmlDoc = await fetchWCS(describeUrl.toString());
+        
+        // 检查是否有错误
+        const errorNode = xmlDoc.querySelector('ows\\:ExceptionText, ExceptionText');
+        if (errorNode) {
+          throw new Error(errorNode.textContent);
+        }
+
+        return xmlDoc;
+      } catch (error) {
+        console.error('DescribeCoverage 失败:', error);
+        throw error;
+      }
+    }
+
+    // 从 XML 中提取时间点（从 wcsgs:TimeDomain 中解析）
+    function extractTimePoints(xmlDoc) {
+      const timePoints = [];
+      
+      // 尝试查询 wcsgs:TimeDomain 节点
+      // 支持多种命名空间查询方式
+      const timeDomain = xmlDoc.querySelector('wcsgs\\:TimeDomain, [name*="TimeDomain"], TimeDomain');
+      
+      if (timeDomain) {
+        // 查询所有 gml:TimeInstant 节点
+        const timeInstants = timeDomain.querySelectorAll('gml\\:TimeInstant, TimeInstant');
+        
+        timeInstants.forEach(instant => {
+          // 获取 gml:timePosition 节点
+          const timePosition = instant.querySelector('gml\\:timePosition, timePosition');
+          if (timePosition) {
+            const timeStr = timePosition.textContent.trim();
+            if (timeStr) {
+              timePoints.push(timeStr);
+            }
+          }
+        });
+      }
+      
+      // 如果没有找到时间点，尝试从时间范围中提取
+      if (timePoints.length === 0) {
+        const beginPosition = xmlDoc.querySelector('gml\\:beginPosition, beginPosition');
+        const endPosition = xmlDoc.querySelector('gml\\:endPosition, endPosition');
+        
+        if (beginPosition && endPosition) {
+          const begin = beginPosition.textContent.trim();
+          const end = endPosition.textContent.trim();
+          
+          // 如果有时间范围，至少返回开始和结束时间
+          if (begin) timePoints.push(begin);
+          if (end && end !== begin) timePoints.push(end);
+        }
+      }
+      
+      // 对时间点进行排序
+      timePoints.sort();
+      
+      if (timePoints.length === 0) {
+        throw new Error('未找到时间点信息');
+      }
+      
+      return timePoints;
+    }
+
+    // GetCoverage 查询指定位置和时间的覆盖数据
+    async function getCoverage(wcsUrl, coverageId, lon, lat, time, version) {
+      const getCoverageUrl = new URL(wcsUrl);
+      getCoverageUrl.searchParams.set('service', 'WCS');
+      getCoverageUrl.searchParams.set('version', version);
+      getCoverageUrl.searchParams.set('request', 'GetCoverage');
+      getCoverageUrl.searchParams.set('coverageId', coverageId);
+      getCoverageUrl.searchParams.append('subset', `Lat(${lat})`);
+      getCoverageUrl.searchParams.append('subset', `Long(${lon})`);
+      getCoverageUrl.searchParams.append('subset', `time("${time}")`);
+      getCoverageUrl.searchParams.set('format', 'text/plain');
+      getCoverageUrl.searchParams.set('count', '1');
+
+      try {
+        const result = await fetchWCS(getCoverageUrl.toString());
+        
+        // 如果结果是字符串，尝试提取数值
+        let value = null;
+        if (typeof result === 'string') {
+          // 查找 "Band 0:" 后面的数值
+          const bandMatch = result.match(/Band\s+0\s*:\s*([\d\.\-eE\+\-]+)/);
+          if (bandMatch) {
+            value = parseFloat(bandMatch[1]);
+          } else {
+            // 如果没有找到 "Band 0:"，查找 "Contents:" 后面的数值
+            const contentsMatch = result.match(/Contents\s*:\s*Band\s+0\s*:\s*([\d\.\-eE\+\-]+)/);
+            if (contentsMatch) {
+              value = parseFloat(contentsMatch[1]);
+            } else {
+              // 尝试查找最后一个单独的数字行（通常是实际数据值）
+              const lines = result.split('\n').map(line => line.trim()).filter(line => line);
+              for (let i = lines.length - 1; i >= 0; i--) {
+                const numMatch = lines[i].match(/^([\d\.\-eE\+\-]+)$/);
+                if (numMatch) {
+                  value = parseFloat(numMatch[1]);
+                  break;
+                }
+              }
+              
+              // 如果还是没找到，使用正则表达式匹配数字
+              if (value === null || isNaN(value)) {
+                const numMatch = result.match(/(\d+\.?\d*)/);
+                if (numMatch) {
+                  value = parseFloat(numMatch[1]);
+                }
+              }
+            }
+          }
+        } else {
+          // 如果不是字符串，直接转换
+          value = parseFloat(result);
+        }
+        
+        return (value !== null && !isNaN(value)) ? value : null;
+      } catch (error) {
+        console.error('GetCoverage 失败:', error);
+        return null;
+      }
+    }
+
+    // 查询指定位置的所有时间数据
+    async function queryAllTimes(lon, lat) {
+      const statusEl = document.getElementById('status');
+      const resultsEl = document.getElementById('queryResults');
+      
+      statusEl.textContent = '正在查询...';
+      statusEl.className = 'status loading';
+      resultsEl.innerHTML = '';
+
+      try {
+        // 1. 获取覆盖范围信息
+        statusEl.textContent = '获取时间范围...';
+        const xmlDoc = await describeCoverage(
+          viewModel.wcsUrl,
+          viewModel.coverageId,
+          viewModel.version
+        );
+
+        // 2. 从 XML 中提取所有时间点
+        statusEl.textContent = '提取时间点...';
+        const timePoints = extractTimePoints(xmlDoc);
+        
+        // 保存到全局变量，供 WMS 使用
+        availableTimePoints = timePoints;
+        
+        // 如果 WMS 没有设置时间，使用默认时间
+        if (!viewModel.wmsTime && timePoints.length > 0) {
+          // 尝试从 XML 中获取默认时间
+          const timeDomain = xmlDoc.querySelector('wcsgs\\:TimeDomain, [name*="TimeDomain"], TimeDomain');
+          if (timeDomain && timeDomain.getAttribute('default')) {
+            viewModel.wmsTime = timeDomain.getAttribute('default');
+          } else {
+            viewModel.wmsTime = timePoints[0];
+          }
+        }
+        
+        // 更新 WMS 时间选择器选项
+        updateWMSTimeOptions();
+        
+        // 如果 WMS 正在显示，更新图层
+        if (viewModel.showWMS) {
+          reloadWMSLayer();
+        }
+
+        if (timePoints.length === 0) {
+          throw new Error('未找到有效时间点');
+        }
+
+        console.log(`找到 ${timePoints.length} 个时间点:`, timePoints);
+
+        // 4. 查询所有时间点的数据
+        statusEl.textContent = `正在查询 ${timePoints.length} 个时间点...`;
+        const results = [];
+        
+        for (let i = 0; i < timePoints.length; i++) {
+          const time = timePoints[i];
+          statusEl.textContent = `正在查询 ${i + 1}/${timePoints.length}: ${time}`;
+
+          const value = await getCoverage(
+            viewModel.wcsUrl,
+            viewModel.coverageId,
+            lon,
+            lat,
+            time,
+            viewModel.version
+          );
+
+          if (value !== null) {
+            results.push({
+              time: time,
+              value: value
+            });
+          }
+
+          // 添加小延迟，避免请求过快
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+
+        // 5. 显示结果
+        if (results.length === 0) {
+          statusEl.textContent = '未查询到数据';
+          statusEl.className = 'status error';
+        } else {
+          statusEl.textContent = `查询完成，共 ${results.length} 条数据`;
+          statusEl.className = 'status success';
+          displayResults(results, lon, lat);
+        }
+
+        queryResults = results;
+        return results;
+      } catch (error) {
+        statusEl.textContent = '查询失败: ' + error.message;
+        statusEl.className = 'status error';
+        console.error('查询失败:', error);
+        return [];
+      }
+    }
+
+    // 显示查询结果
+    function displayResults(results, lon, lat) {
+      const locationEl = document.getElementById('location');
+      const resultsEl = document.getElementById('queryResults');
+
+      locationEl.textContent = `位置: 经度 ${lon.toFixed(6)}°, 纬度 ${lat.toFixed(6)}°`;
+
+      if (results.length === 0) {
+        resultsEl.innerHTML = '<div class="query-result-item">暂无数据</div>';
+        return;
+      }
+
+      // 计算统计信息
+      const values = results.map(r => r.value).filter(v => v !== null);
+      const minValue = Math.min(...values);
+      const maxValue = Math.max(...values);
+      const avgValue = values.reduce((a, b) => a + b, 0) / values.length;
+
+      let html = `<div class="query-result-item" style="background: rgba(79, 195, 247, 0.2); margin-bottom: 10px;">
+        <div style="font-weight: bold; margin-bottom: 5px;">统计信息</div>
+        <div>最小值: ${minValue.toFixed(4)}</div>
+        <div>最大值: ${maxValue.toFixed(4)}</div>
+        <div>平均值: ${avgValue.toFixed(4)}</div>
+        <div>数据点数: ${results.length}</div>
+      </div>`;
+
+      results.forEach(result => {
+        // 格式化时间显示（只显示时分）
+        const timeStr = result.time;
+        let timeDisplay = timeStr;
+        if (timeStr.includes('T')) {
+          const timePart = timeStr.split('T')[1];
+          timeDisplay = timePart.substring(0, 5); // HH:mm
+        } else if (timeStr.includes(' ')) {
+          const timePart = timeStr.split(' ')[1];
+          timeDisplay = timePart.substring(0, 5); // HH:mm
+        }
+        
+        html += `
+          <div class="query-result-item">
+            <div class="time">${timeDisplay}</div>
+            <div class="value">值: ${result.value !== null ? result.value.toFixed(4) : 'N/A'}</div>
+          </div>
+        `;
+      });
+
+      resultsEl.innerHTML = html;
+    }
+
+    // 添加标记
+    function addMarker(lon, lat) {
+      // 移除旧标记
+      if (currentMarker) {
+        viewer.entities.remove(currentMarker);
+      }
+
+      // 添加新标记
+      currentMarker = viewer.entities.add({
+        position: Cesium.Cartesian3.fromDegrees(lon, lat),
+        point: {
+          pixelSize: 15,
+          color: Cesium.Color.YELLOW,
+          outlineColor: Cesium.Color.RED,
+          outlineWidth: 3,
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY
+        },
+        label: {
+          text: '查询点',
+          font: '14px sans-serif',
+          fillColor: Cesium.Color.WHITE,
+          outlineColor: Cesium.Color.BLACK,
+          outlineWidth: 2,
+          style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+          verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+          pixelOffset: new Cesium.Cartesian2(0, -30),
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY
+        }
+      });
+    }
+
+    // 点击地图查询
+    const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+    handler.setInputAction(function(click) {
+      if (viewModel.autoQuery) {
+        const cartesian = viewer.camera.pickEllipsoid(click.position, viewer.scene.globe.ellipsoid);
+        if (!cartesian) return;
+
+        const cartographic = Cesium.Cartographic.fromCartesian(cartesian);
+        const lon = Cesium.Math.toDegrees(cartographic.longitude);
+        const lat = Cesium.Math.toDegrees(cartographic.latitude);
+
+        addMarker(lon, lat);
+        queryAllTimes(lon, lat);
+      }
+    }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+
+    // 创建 dat.gui 控制面板
+    const gui = new dat.GUI({ autoPlace: true });
+    gui.domElement.style.position = 'absolute';
+    gui.domElement.style.top = '10px';
+    gui.domElement.style.left = '10px';
+    gui.domElement.style.zIndex = '1000';
+
+    // 添加 WCS URL 输入框
+    gui.add(viewModel, 'wcsUrl')
+      .name('WCS 服务地址');
+
+    // 添加覆盖 ID 输入框
+    gui.add(viewModel, 'coverageId')
+      .name('覆盖 ID');
+
+    // 添加版本选择
+    gui.add(viewModel, 'version', ['2.0.1', '1.0.0'])
+      .name('WCS 版本');
+
+    // 添加自动查询开关
+    gui.add(viewModel, 'autoQuery')
+      .name('点击查询')
+      .onChange(function(value) {
+        const statusEl = document.getElementById('status');
+        if (value) {
+          statusEl.textContent = '点击地图查询数据';
+        } else {
+          statusEl.textContent = '已禁用点击查询';
+        }
+      });
+
+    // 添加手动查询按钮
+    const manualQuery = function() {
+      if (currentMarker) {
+        const position = currentMarker.position.getValue();
+        const cartographic = Cesium.Cartographic.fromCartesian(position);
+        const lon = Cesium.Math.toDegrees(cartographic.longitude);
+        const lat = Cesium.Math.toDegrees(cartographic.latitude);
+        queryAllTimes(lon, lat);
+      } else {
+        alert('请先在地图上点击选择查询位置');
+      }
+    };
+    gui.add({ query: manualQuery }, 'query')
+      .name('重新查询');
+
+    // WMS 图层相关函数
+    // 创建 WMS 图层
+    function createWMSLayer() {
+      try {
+        const parameters = {
+          transparent: true,
+          format: 'image/png',
+          srs: 'EPSG:4326'
+        };
+        
+        // 如果设置了时间，添加 TIME 参数
+        if (viewModel.wmsTime) {
+          parameters.TIME = viewModel.wmsTime;
+        }
+        
+        const wmsProvider = new Cesium.WebMapServiceImageryProvider({
+          url: viewModel.wmsUrl,
+          layers: viewModel.wmsLayer,
+          parameters: parameters
+        });
+
+        return wmsProvider;
+      } catch (error) {
+        console.error('创建 WMS 图层失败:', error);
+        return null;
+      }
+    }
+    
+    // 加载时间点列表（用于初始化）
+    async function loadTimePoints() {
+      const statusEl = document.getElementById('status');
+      
+      try {
+        // 更新状态显示
+        statusEl.textContent = '正在查询时间范围...';
+        statusEl.className = 'status loading';
+        
+        // 调用 DescribeCoverage 获取时间范围
+        const xmlDoc = await describeCoverage(
+          viewModel.wcsUrl,
+          viewModel.coverageId,
+          viewModel.version
+        );
+        
+        // 提取时间点
+        statusEl.textContent = '正在提取时间点...';
+        const timePoints = extractTimePoints(xmlDoc);
+        availableTimePoints = timePoints;
+        
+        // 设置默认时间
+        if (timePoints.length > 0) {
+          const timeDomain = xmlDoc.querySelector('wcsgs\\:TimeDomain, [name*="TimeDomain"], TimeDomain');
+          if (timeDomain && timeDomain.getAttribute('default')) {
+            viewModel.wmsTime = timeDomain.getAttribute('default');
+          } else {
+            viewModel.wmsTime = timePoints[0];
+          }
+          
+          // 更新 WMS 时间选择器
+          updateWMSTimeOptions();
+          
+          // 更新 WMS 图层
+          reloadWMSLayer();
+          
+          // 更新状态显示
+          statusEl.textContent = `时间范围查询完成，共 ${timePoints.length} 个时间点`;
+          statusEl.className = 'status success';
+          
+          // 显示时间范围信息
+          const locationEl = document.getElementById('location');
+          if (timePoints.length > 0) {
+            const firstTime = new Date(timePoints[0]);
+            const lastTime = new Date(timePoints[timePoints.length - 1]);
+            locationEl.textContent = `时间范围: ${firstTime.toLocaleString('zh-CN')} ~ ${lastTime.toLocaleString('zh-CN')}`;
+          }
+        } else {
+          statusEl.textContent = '未找到时间点';
+          statusEl.className = 'status error';
+        }
+        
+        console.log('加载时间点完成:', timePoints);
+      } catch (error) {
+        statusEl.textContent = '查询时间范围失败: ' + error.message;
+        statusEl.className = 'status error';
+        console.error('加载时间点失败:', error);
+      }
+    }
+
+    // 初始化 WMS 图层
+    function initWMSLayer() {
+      // 如果没有时间点，无法创建 WMS 图层
+      if (!viewModel.wmsTime) {
+        console.warn('WMS 时间未设置，无法创建图层');
+        return;
+      }
+      
+      // 移除现有图层
+      if (currentWMSLayer) {
+        viewer.imageryLayers.remove(currentWMSLayer);
+        currentWMSLayer = null;
+      }
+
+      if (viewModel.showWMS) {
+        const provider = createWMSLayer();
+        if (provider) {
+          currentWMSLayer = viewer.imageryLayers.addImageryProvider(provider);
+          applyWMSSettings();
+        }
+      }
+    }
+
+    // 应用 WMS 图层设置
+    function applyWMSSettings() {
+      if (currentWMSLayer) {
+        currentWMSLayer.show = viewModel.showWMS;
+        currentWMSLayer.alpha = viewModel.wmsAlpha;
+      }
+    }
+
+    // 重新加载 WMS 图层
+    function reloadWMSLayer() {
+      initWMSLayer();
+    }
+
+    // WMS 时间控制器引用（用于动态更新）
+    let wmsTimeController = null;
+    
+    // 更新时间选项的函数
+    function updateWMSTimeOptions() {
+      if (availableTimePoints.length > 0 && wmsFolder) {
+        // 将时间点数组转换为对象，用于 dat.gui 的下拉选择
+        const timeOptions = {};
+        availableTimePoints.forEach((time) => {
+          // 使用格式化后的时间作为显示文本
+          const date = new Date(time);
+          const displayText = date.toLocaleString('zh-CN', { 
+            year: 'numeric', 
+            month: '2-digit', 
+            day: '2-digit', 
+            hour: '2-digit', 
+            minute: '2-digit',
+            second: '2-digit'
+          });
+          timeOptions[time] = time; // 值仍然是 ISO 格式的时间
+        });
+        
+        // 如果有旧的控制器，先移除
+        if (wmsTimeController) {
+          wmsFolder.remove(wmsTimeController);
+        }
+        
+        // 设置默认时间
+        if (!viewModel.wmsTime) {
+          viewModel.wmsTime = availableTimePoints[0];
+        }
+        
+        // 创建新的控制器
+        wmsTimeController = wmsFolder.add(viewModel, 'wmsTime', timeOptions)
+          .name('时间')
+          .onChange(function(value) {
+            reloadWMSLayer();
+          });
+        
+        wmsTimeController.updateDisplay();
+      }
+    }
+    
+    // 添加 WMS 控制到 dat.gui
+    const wmsFolder = gui.addFolder('WMS 图层');
+    wmsFolder.add(viewModel, 'showWMS')
+      .name('显示 WMS')
+      .onChange(function(value) {
+        if (value) {
+          initWMSLayer();
+        } else {
+          if (currentWMSLayer) {
+            viewer.imageryLayers.remove(currentWMSLayer);
+            currentWMSLayer = null;
+          }
+        }
+      });
+    wmsFolder.add(viewModel, 'wmsUrl')
+      .name('WMS 服务地址')
+      .onChange(function(value) {
+        reloadWMSLayer();
+      });
+    wmsFolder.add(viewModel, 'wmsLayer')
+      .name('WMS 图层')
+      .onChange(function(value) {
+        reloadWMSLayer();
+      });
+    
+    // 时间选择器（初始为空，加载时间点后会更新）
+    updateWMSTimeOptions();
+    
+    wmsFolder.add(viewModel, 'wmsAlpha', 0.0, 1.0)
+      .name('透明度')
+      .step(0.01)
+      .onChange(function(value) {
+        applyWMSSettings();
+      });
+    wmsFolder.open();
+    
+    // 页面加载时立即查询时间范围
+    loadTimePoints();
+
+    // 设置初始相机位置
+    viewer.camera.setView({
+      destination: Cesium.Cartesian3.fromDegrees(116.3974, 39.9093, 100000),
+      orientation: {
+        heading: Cesium.Math.toRadians(0.0),
+        pitch: Cesium.Math.toRadians(-45.0),
+        roll: 0.0
+      }
+    });
+  </script>
+</body>
+</html>
+

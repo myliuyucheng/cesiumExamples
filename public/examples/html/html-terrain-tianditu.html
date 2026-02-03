@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cesium 天地图地形示例</title>
+  <style>
+    body, html {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: Arial, sans-serif;
+      overflow: hidden;
+    }
+    
+    .cesium-container {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+    
+    #cesiumContainer .cesium-viewer-bottom {
+      display: none;
+    }
+  </style>
+  <!-- 注意：Cesium必须挂载在window对象上 -->
+  <script type="text/javascript" cesium="true" src="https://api.tianditu.gov.cn/cdn/demo/sanwei/static/cesium/Cesium.js"></script>
+  <script type="text/javascript" cesium="true" src="https://api.tianditu.gov.cn/cdn/plugins/cesium/Cesium_ext_min.js"></script>
+  <script type="text/javascript" cesium="true" src="https://api.tianditu.gov.cn/cdn/plugins/cesium/long.min.js"></script>
+  <script type="text/javascript" cesium="true" src="https://api.tianditu.gov.cn/cdn/plugins/cesium/bytebuffer.min.js"></script>
+  <script type="text/javascript" cesium="true" src="https://api.tianditu.gov.cn/cdn/plugins/cesium/protobuf.min.js"></script>
+  <link rel="stylesheet" cesium="true" href="https://api.tianditu.gov.cn/cdn/demo/sanwei/static/cesium/Widgets/widgets.css">
+  <script src="https://cdn.bootcdn.net/ajax/libs/dat-gui/0.7.9/dat.gui.min.js"></script>
+</head>
+<body>
+  <div id="cesiumContainer" class="cesium-container"></div>
+  <script>
+    // 天地图控制参数
+    const viewModel = {
+      tiandituKey: 'your_tianditu_key',  // 请替换为您的天地图key
+      terrainExaggeration: 1.0,
+      showTerrain: true,
+      showImagery: true,
+      showBorder: true
+    };
+
+    // 服务域名
+    const tdtUrl = 'https://t{s}.tianditu.gov.cn/';
+    // 服务负载子域
+    const subdomains = ['0', '1', '2', '3', '4', '5', '6', '7'];
+
+    // 当前地形提供者
+    let currentTerrainProvider = null;
+
+    // cesium 初始化 - 使用 Cesium.Map（天地图扩展）
+    const viewer = new Cesium.Map('cesiumContainer', {
+      shouldAnimate: true,
+      selectionIndicator: false,
+      baseLayerPicker: false,
+      fullscreenButton: false,
+      geocoder: false,
+      homeButton: false,
+      infoBox: false,
+      sceneModePicker: false,
+      timeline: false,
+      navigationHelpButton: false,
+      navigationInstructionsInitiallyVisible: false,
+      showRenderLoopErrors: false,
+      shadows: false,
+    });
+
+    // 抗锯齿
+    viewer.scene.fxaa = true;
+    viewer.scene.postProcessStages.fxaa.enabled = false;
+    // 水雾特效
+    viewer.scene.globe.showGroundAtmosphere = true;
+    // 设置最大俯仰角
+    viewer.scene.screenSpaceCameraController.constrainedPitch = Cesium.Math.toRadians(-20);
+    viewer.scene.screenSpaceCameraController.autoResetHeadingPitch = false;
+    viewer.scene.screenSpaceCameraController.inertiaZoom = 0.5;
+    viewer.scene.screenSpaceCameraController.minimumZoomDistance = 50;
+    viewer.scene.screenSpaceCameraController.maximumZoomDistance = 20000000;
+
+    // 创建天地图地形提供者
+    // 根据天地图三维文档：http://lbs.tianditu.gov.cn/docs/#/sanwei/terrain
+    function createTiandituTerrainProvider() {
+      const key = viewModel.tiandituKey;
+      const terrainUrls = [];
+      
+      // 根据文档，地形服务URL格式：tdtUrl + 'mapservice/swdx?T=elv_c&tk=' + token
+      for (let i = 0; i < subdomains.length; i++) {
+        const url = tdtUrl.replace('{s}', subdomains[i]) + 'mapservice/swdx?T=elv_c&tk=' + key;
+        terrainUrls.push(url);
+      }
+      
+      // 使用 GeoTerrainProvider（天地图扩展提供）
+      return new Cesium.GeoTerrainProvider({
+        urls: terrainUrls
+      });
+    }
+
+    // 初始化天地图影像图层
+    function initImagery() {
+      // 清除默认影像图层
+      viewer.imageryLayers.removeAll();
+      
+      if (viewModel.showImagery) {
+        // 叠加影像服务
+        const imgMap = new Cesium.UrlTemplateImageryProvider({
+          url: tdtUrl + 'DataServer?T=img_w&x={x}&y={y}&l={z}&tk=' + viewModel.tiandituKey,
+          subdomains: subdomains,
+          tilingScheme: new Cesium.WebMercatorTilingScheme(),
+          maximumLevel: 18
+        });
+        viewer.imageryLayers.addImageryProvider(imgMap);
+      }
+      
+      if (viewModel.showBorder) {
+        // 叠加国界服务
+        const iboMap = new Cesium.UrlTemplateImageryProvider({
+          url: tdtUrl + 'DataServer?T=ibo_w&x={x}&y={y}&l={z}&tk=' + viewModel.tiandituKey,
+          subdomains: subdomains,
+          tilingScheme: new Cesium.WebMercatorTilingScheme(),
+          maximumLevel: 10
+        });
+        viewer.imageryLayers.addImageryProvider(iboMap);
+      }
+    }
+
+    // 初始化天地图地形
+    function initTiandituTerrain() {
+      try {
+        if (viewModel.showTerrain) {
+          currentTerrainProvider = createTiandituTerrainProvider();
+          viewer.terrainProvider = currentTerrainProvider;
+        } else {
+          viewer.terrainProvider = new Cesium.EllipsoidTerrainProvider();
+        }
+        
+        // 应用地形设置
+        applyTerrainSettings();
+      } catch (error) {
+        console.error('加载天地图地形失败，请检查key是否正确:', error);
+        alert('加载天地图地形失败，请检查key是否正确。\n注意：天地图需要申请key才能使用。');
+      }
+    }
+
+    // 应用地形设置
+    function applyTerrainSettings() {
+      viewer.scene.globe.terrainExaggeration = viewModel.terrainExaggeration;
+    }
+
+    // 切换地形
+    function switchTerrain() {
+      if (viewModel.showTerrain) {
+        if (!currentTerrainProvider) {
+          initTiandituTerrain();
+        } else {
+          viewer.terrainProvider = currentTerrainProvider;
+        }
+      } else {
+        viewer.terrainProvider = new Cesium.EllipsoidTerrainProvider();
+      }
+      applyTerrainSettings();
+    }
+
+    // 创建 dat.gui 控制面板
+    const gui = new dat.GUI({ autoPlace: true });
+    gui.domElement.style.position = 'absolute';
+    gui.domElement.style.top = '10px';
+    gui.domElement.style.left = '10px';
+    gui.domElement.style.zIndex = '1000';
+
+    // 添加天地图key输入框
+    gui.add(viewModel, 'tiandituKey')
+      .name('天地图Key')
+      .onChange(function(value) {
+        // 如果key改变，重新加载
+        if (value && value !== 'your_tianditu_key') {
+          initTiandituTerrain();
+          initImagery();
+        }
+      });
+
+    // 添加地形显示开关
+    gui.add(viewModel, 'showTerrain')
+      .name('显示地形')
+      .onChange(function(value) {
+        switchTerrain();
+      });
+
+    // 添加影像显示开关
+    gui.add(viewModel, 'showImagery')
+      .name('显示影像')
+      .onChange(function(value) {
+        initImagery();
+      });
+
+    // 添加国界显示开关
+    gui.add(viewModel, 'showBorder')
+      .name('显示国界')
+      .onChange(function(value) {
+        initImagery();
+      });
+
+    // 添加地形夸大控制器
+    gui.add(viewModel, 'terrainExaggeration', 0.0, 3.0)
+      .name('地形夸大')
+      .step(0.1)
+      .onChange(function(value) {
+        applyTerrainSettings();
+      });
+
+    // 添加重置按钮
+    const resetFunction = function() {
+      viewModel.showTerrain = true;
+      viewModel.terrainExaggeration = 1.0;
+      viewModel.showImagery = true;
+      viewModel.showBorder = true;
+      gui.updateDisplay();
+      initTiandituTerrain();
+      initImagery();
+      applyTerrainSettings();
+    };
+    gui.add({ reset: resetFunction }, 'reset').name('重置');
+
+    // 初始化
+    initTiandituTerrain();
+    initImagery();
+
+    // 将三维球定位到中国
+    viewer.camera.flyTo({
+      destination: Cesium.Cartesian3.fromDegrees(103.84, 31.15, 17850000),
+      orientation: {
+        heading: Cesium.Math.toRadians(348.4202942851978),
+        pitch: Cesium.Math.toRadians(-89.74026687972041),
+        roll: Cesium.Math.toRadians(0)
+      }
+    });
+  </script>
+</body>
+</html>
+

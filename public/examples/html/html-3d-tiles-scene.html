@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cesium 3D Tiles 场景示例</title>
+  <style>
+    body, html {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: Arial, sans-serif;
+      overflow: hidden;
+    }
+    
+    .cesium-container {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+  </style>
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+  <script src="https://cdn.bootcdn.net/ajax/libs/dat-gui/0.7.9/dat.gui.min.js"></script>
+</head>
+<body>
+  <div id="cesiumContainer" class="cesium-container"></div>
+  <script>
+    // 初始化 Cesium Viewer
+    const viewer = new Cesium.Viewer('cesiumContainer', {
+      geocoder: false,
+      homeButton: false,
+      infoBox: false,
+      sceneModePicker: false,
+      selectionIndicator: false,
+      navigationHelpButton: false,
+    });
+
+    // 获取场景对象
+    const scene = viewer.scene;
+
+    // 3D Tiles 控制参数
+    const viewModel = {
+      showTileset: true,
+      tilesetOpacity: 1.0,
+      maximumScreenSpaceError: 16
+    };
+
+    // 当前 3D Tiles 瓦片集
+    let tileset = null;
+
+    // 加载 3D Tiles 场景
+    async function load3DTilesScene() {
+      // 3D Tiles 场景路径
+      const tilesetUrl = '/examples/3dTiles/222/tileset.json';
+      
+      try {
+        // 使用 fromUrl 异步加载 3D Tiles 场景
+        tileset = await Cesium.Cesium3DTileset.fromUrl(
+          tilesetUrl,
+          {
+            disableCameraCollision: true,
+            enableCollision: true,
+            maximumScreenSpaceError: viewModel.maximumScreenSpaceError,
+            maximumCacheOverflowBytes: Number.MAX_VALUE
+          }
+        );
+        
+        // 添加到场景
+        viewer.scene.primitives.add(tileset);
+        
+        console.log('3D Tiles 场景加载成功');
+        
+        // 缩放到场景范围
+        viewer.zoomTo(tileset);
+        
+        // 应用初始设置
+        applyTilesetSettings();
+      } catch (error) {
+        console.error('3D Tiles 场景加载失败:', error);
+        alert('3D Tiles 场景加载失败，请检查文件路径是否正确。\n错误信息：' + error.message);
+      }
+    }
+
+    // 应用 3D Tiles 设置
+    function applyTilesetSettings() {
+      if (tileset) {
+        tileset.show = viewModel.showTileset;
+        
+        // 设置透明度样式
+        if (viewModel.tilesetOpacity < 1.0) {
+          tileset.style = new Cesium.Cesium3DTileStyle({
+            color: {
+              conditions: [
+                ['true', `color("white", ${viewModel.tilesetOpacity})`]
+              ]
+            }
+          });
+        } else {
+          // 如果完全不透明，移除样式
+          tileset.style = undefined;
+        }
+        
+        // 设置屏幕空间误差
+        tileset.maximumScreenSpaceError = viewModel.maximumScreenSpaceError;
+      }
+    }
+
+    // 创建 dat.gui 控制面板
+    const gui = new dat.GUI({ autoPlace: true });
+    gui.domElement.style.position = 'absolute';
+    gui.domElement.style.top = '10px';
+    gui.domElement.style.left = '10px';
+    gui.domElement.style.zIndex = '1000';
+
+    // 添加显示开关
+    gui.add(viewModel, 'showTileset')
+      .name('显示场景')
+      .onChange(function(value) {
+        applyTilesetSettings();
+      });
+
+    // 添加透明度控制器
+    gui.add(viewModel, 'tilesetOpacity', 0.0, 1.0)
+      .name('透明度')
+      .step(0.01)
+      .onChange(function(value) {
+        applyTilesetSettings();
+      });
+
+    // 添加屏幕空间误差控制器
+    gui.add(viewModel, 'maximumScreenSpaceError', 1, 32)
+      .name('细节级别')
+      .step(1)
+      .onChange(function(value) {
+        applyTilesetSettings();
+      });
+
+    // 添加重置按钮
+    const resetFunction = function() {
+      viewModel.showTileset = true;
+      viewModel.tilesetOpacity = 1.0;
+      viewModel.maximumScreenSpaceError = 16;
+      gui.updateDisplay();
+      applyTilesetSettings();
+    };
+    gui.add({ reset: resetFunction }, 'reset').name('重置');
+
+    // 加载 3D Tiles 场景
+    load3DTilesScene();
+  </script>
+</body>
+</html>
+

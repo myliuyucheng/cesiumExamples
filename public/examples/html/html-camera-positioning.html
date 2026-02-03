@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cesium 相机定位方式示例</title>
+  <style>
+    body, html {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: Arial, sans-serif;
+      overflow: hidden;
+    }
+    
+    .cesium-container {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    .control-panel {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      background: rgba(42, 42, 42, 0.9);
+      color: white;
+      padding: 15px;
+      border-radius: 5px;
+      z-index: 1000;
+      max-width: 350px;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+    }
+
+    .control-panel h3 {
+      margin: 0 0 15px 0;
+      font-size: 16px;
+      color: #4fc3f7;
+      border-bottom: 1px solid #555;
+      padding-bottom: 8px;
+    }
+
+    .control-panel .button-group {
+      margin-bottom: 15px;
+    }
+
+    .control-panel button {
+      width: 100%;
+      padding: 10px;
+      margin: 5px 0;
+      background: #2196F3;
+      color: white;
+      border: none;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 14px;
+      transition: background 0.3s;
+    }
+
+    .control-panel button:hover {
+      background: #1976D2;
+    }
+
+    .control-panel button:active {
+      background: #0D47A1;
+    }
+
+    .control-panel .description {
+      font-size: 12px;
+      color: #aaa;
+      margin-top: 5px;
+      line-height: 1.4;
+    }
+  </style>
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+</head>
+<body>
+  <div id="cesiumContainer" class="cesium-container"></div>
+  
+  <div class="control-panel">
+    <h3>相机定位方式</h3>
+    
+    <div class="button-group">
+      <button onclick="demoFlyTo()">1. flyTo (过渡飞行)</button>
+      <div class="description">有动画效果，平滑过渡到目标位置</div>
+    </div>
+
+    <div class="button-group">
+      <button onclick="demoSetView()">2. setView (瞬移)</button>
+      <div class="description">无动画，直接跳转到目标位置</div>
+    </div>
+
+    <div class="button-group">
+      <button onclick="demoLookAt()">3. lookAt (直接定位)</button>
+      <div class="description">使用 HeadingPitchRange 定位，无法用滚轮切换视角</div>
+    </div>
+
+    <div class="button-group">
+      <button onclick="demoFlyToBoundingSphere()">4. flyToBoundingSphere (边界飞行)</button>
+      <div class="description">飞行到指定边界球体，自动调整视角</div>
+    </div>
+
+    <div class="button-group">
+      <button onclick="demoZoomTo()">5. zoomTo (追踪实体)</button>
+      <div class="description">自动定位到 Entity 的可视区域</div>
+    </div>
+
+    <div class="button-group">
+      <button onclick="resetView()" style="background: #f44336;">重置视角</button>
+    </div>
+  </div>
+
+  <script>
+    // 初始化 Cesium Viewer
+    const viewer = new Cesium.Viewer('cesiumContainer', {
+      terrainProvider: new Cesium.EllipsoidTerrainProvider(),
+      geocoder: false,
+      homeButton: false,
+      infoBox: false,
+      sceneModePicker: false,
+      selectionIndicator: false,
+      navigationHelpButton: false,
+    });
+    // 115.9774  39.91739
+    // 定义几个测试位置
+    const locations = {
+      beijing: {
+        // lon: 116.3974,
+        // lat: 39.9093,
+        lon: 115.9774,
+        lat: 39.91739,
+        alt: 0,
+        heading: Cesium.Math.toRadians(0.0),
+        pitch: Cesium.Math.toRadians(-45.0),
+        roll: 0.0,
+        range: 50000.0
+      },
+      shanghai: {
+        lon: 121.4737,
+        lat: 31.2304,
+        alt: 0,
+        heading: Cesium.Math.toRadians(60.0),
+        pitch: Cesium.Math.toRadians(-30.0),
+        roll: 0.0,
+        range: 30000.0
+      },
+      guangzhou: {
+        lon: 113.2644,
+        lat: 23.1291,
+        alt: 0,
+        heading: Cesium.Math.toRadians(90.0),
+        pitch: Cesium.Math.toRadians(-60.0),
+        roll: 0.0,
+        range: 40000.0
+      },
+      xian: {
+        lon: 108.9398,
+        lat: 34.3416,
+        alt: 0,
+        heading: Cesium.Math.toRadians(180.0),
+        pitch: Cesium.Math.toRadians(-90.0),
+        roll: 0.0,
+        range: 20000.0
+      }
+    };
+
+    // 创建一些测试实体用于 zoomTo 演示
+    const testEntities = [];
+
+    // 在北京创建一个实体
+    const beijingEntity = viewer.entities.add({
+      name: '北京',
+      position: Cesium.Cartesian3.fromDegrees(locations.beijing.lon, locations.beijing.lat),
+      point: {
+        pixelSize: 15,
+        color: Cesium.Color.YELLOW,
+        outlineColor: Cesium.Color.BLACK,
+        outlineWidth: 2,
+        heightReference: Cesium.HeightReference.CLAMP_TO_GROUND
+      },
+      label: {
+        text: '北京',
+        font: '14pt sans-serif',
+        fillColor: Cesium.Color.WHITE,
+        outlineColor: Cesium.Color.BLACK,
+        outlineWidth: 2,
+        style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+        verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+        pixelOffset: new Cesium.Cartesian2(0, -30)
+      }
+    });
+    testEntities.push(beijingEntity);
+
+    // 在上海创建一个实体
+    const shanghaiEntity = viewer.entities.add({
+      name: '上海',
+      position: Cesium.Cartesian3.fromDegrees(locations.shanghai.lon, locations.shanghai.lat),
+      point: {
+        pixelSize: 15,
+        color: Cesium.Color.CYAN,
+        outlineColor: Cesium.Color.BLACK,
+        outlineWidth: 2,
+        heightReference: Cesium.HeightReference.CLAMP_TO_GROUND
+      },
+      label: {
+        text: '上海',
+        font: '14pt sans-serif',
+        fillColor: Cesium.Color.WHITE,
+        outlineColor: Cesium.Color.BLACK,
+        outlineWidth: 2,
+        style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+        verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+        pixelOffset: new Cesium.Cartesian2(0, -30)
+      }
+    });
+    testEntities.push(shanghaiEntity);
+
+    // 在广州创建一个实体
+    const guangzhouEntity = viewer.entities.add({
+      name: '广州',
+      position: Cesium.Cartesian3.fromDegrees(locations.guangzhou.lon, locations.guangzhou.lat),
+      point: {
+        pixelSize: 15,
+        color: Cesium.Color.LIME,
+        outlineColor: Cesium.Color.BLACK,
+        outlineWidth: 2,
+        heightReference: Cesium.HeightReference.CLAMP_TO_GROUND
+      },
+      label: {
+        text: '广州',
+        font: '14pt sans-serif',
+        fillColor: Cesium.Color.WHITE,
+        outlineColor: Cesium.Color.BLACK,
+        outlineWidth: 2,
+        style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+        verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+        pixelOffset: new Cesium.Cartesian2(0, -30)
+      }
+    });
+    testEntities.push(guangzhouEntity);
+
+    // 1. flyTo - 过渡飞行（有动画）
+    function demoFlyTo() {
+      const params = locations.beijing;
+      viewer.camera.flyTo({
+        destination: Cesium.Cartesian3.fromDegrees(params.lon, params.lat, params.range),
+        orientation: {
+          heading: params.heading,
+          pitch: params.pitch,
+          roll: params.roll
+        },
+        duration: 3.0 // 飞行时间（秒）
+      });
+      console.log('使用 flyTo 定位到北京');
+    }
+
+    // 2. setView - 瞬移（无动画）
+    function demoSetView() {
+      const params = locations.shanghai;
+      viewer.camera.setView({
+        destination: Cesium.Cartesian3.fromDegrees(params.lon, params.lat, params.range),
+        orientation: {
+          heading: params.heading,
+          pitch: params.pitch,
+          roll: params.roll
+        }
+      });
+      console.log('使用 setView 瞬移到上海');
+    }
+
+    // 3. lookAt - 直接定位
+    function demoLookAt() {
+      const params = locations.guangzhou;
+      const destination = Cesium.Cartesian3.fromDegrees(params.lon, params.lat, params.alt);
+      const orientation = new Cesium.HeadingPitchRange(params.heading, params.pitch, params.range);
+      viewer.scene.camera.lookAt(destination, orientation);
+      console.log('使用 lookAt 定位到广州（注意：无法用鼠标滚轮切换视角）');
+    }
+
+    // 4. flyToBoundingSphere - 指定边界
+    function demoFlyToBoundingSphere() {
+      const params = locations.xian;
+      const boundingSphere = new Cesium.BoundingSphere(
+        Cesium.Cartesian3.fromDegrees(params.lon, params.lat, params.alt),
+        50000 // 球体半径（米）
+      );
+      viewer.camera.flyToBoundingSphere(boundingSphere, {
+        duration: 3.0
+      });
+      console.log('使用 flyToBoundingSphere 飞行到西安边界');
+    }
+
+    // 5. zoomTo - 相机追踪实体
+    function demoZoomTo() {
+      // 随机选择一个实体进行追踪
+      const randomIndex = Math.floor(Math.random() * testEntities.length);
+      const selectedEntity = testEntities[randomIndex];
+      viewer.zoomTo(selectedEntity);
+      console.log('使用 zoomTo 追踪实体:', selectedEntity.name);
+    }
+
+    // 重置视角
+    function resetView() {
+      viewer.camera.flyTo({
+        destination: Cesium.Cartesian3.fromDegrees(108.9398, 34.3416, 15000000),
+        orientation: {
+          heading: Cesium.Math.toRadians(0.0),
+          pitch: Cesium.Math.toRadians(-90.0),
+          roll: 0.0
+        },
+        duration: 2.0
+      });
+      console.log('重置视角');
+    }
+
+    // 初始化时设置一个合适的视角
+    viewer.camera.setView({
+      destination: Cesium.Cartesian3.fromDegrees(108.9398, 34.3416, 15000000),
+      orientation: {
+        heading: Cesium.Math.toRadians(0.0),
+        pitch: Cesium.Math.toRadians(-90.0),
+        roll: 0.0
+      }
+    });
+
+    // 添加点击实体事件，点击实体时使用 zoomTo
+    viewer.cesiumWidget.screenSpaceEventHandler.setInputAction(function(click) {
+      const pickedObject = viewer.scene.pick(click.position);
+      if (Cesium.defined(pickedObject) && pickedObject.id) {
+        viewer.zoomTo(pickedObject.id);
+        console.log('点击实体，使用 zoomTo 追踪:', pickedObject.id.name);
+      }
+    }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+
+  </script>
+</body>
+</html>
+

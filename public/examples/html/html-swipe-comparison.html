@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cesium 卷帘对比</title>
+  <style>
+    body, html {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: Arial, sans-serif;
+      overflow: hidden;
+    }
+    
+    .cesium-container {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .swipe-divider {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 4px;
+      background: #FFD700;
+      cursor: ew-resize;
+      z-index: 1000;
+      box-shadow: 0 0 10px rgba(255, 215, 0, 0.8);
+    }
+
+    .swipe-divider::before {
+      content: '';
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      width: 30px;
+      height: 30px;
+      background: #FFD700;
+      border-radius: 50%;
+      border: 2px solid #fff;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+    }
+
+    .swipe-divider::after {
+      content: '⇄';
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      color: #000;
+      font-size: 16px;
+      font-weight: bold;
+    }
+  </style>
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+  <script src="https://cdn.bootcdn.net/ajax/libs/dat-gui/0.7.9/dat.gui.min.js"></script>
+</head>
+<body>
+  <div id="cesiumContainer" class="cesium-container">
+    <div id="swipeDivider" class="swipe-divider" style="left: 50%;"></div>
+  </div>
+  <script>
+    // 初始化 Cesium Viewer
+    const viewer = new Cesium.Viewer('cesiumContainer', {
+      geocoder: false,
+      homeButton: false,
+      infoBox: false,
+      sceneModePicker: false,
+      selectionIndicator: false,
+      navigationHelpButton: false,
+    });
+
+    // 控制参数
+    const viewModel = {
+      swipePosition: 50, // 卷帘位置（百分比）
+      tiandituKey: 'your_tianditu_key', // 天地图key（需要申请）
+      leftLayerType: '天地图影像',
+      leftLayerAlpha: 1.0,
+      rightLayerType: '天地图矢量',
+      rightLayerAlpha: 1.0
+    };
+
+    // 图层引用
+    let leftLayer = null;
+    let rightLayer = null;
+    let swipeDivider = null;
+    let isDragging = false;
+
+    // 创建天地图图层
+    function createTiandituLayer(layerType, alpha) {
+      try {
+        const key = viewModel.tiandituKey;
+        let layer = '';
+        
+        switch(layerType) {
+          case '天地图影像':
+            layer = 'img';
+            break;
+          case '天地图影像标注':
+            layer = 'cia';
+            break;
+          case '天地图矢量':
+            layer = 'vec';
+            break;
+          case '天地图矢量标注':
+            layer = 'cva';
+            break;
+          case '天地图地形':
+            layer = 'ter';
+            break;
+          case '天地图地形标注':
+            layer = 'cta';
+            break;
+          default:
+            layer = 'img';
+        }
+
+        // 天地图WMTS服务
+        const baseUrl = `http://t{s}.tianditu.gov.cn/${layer}_w/wmts`;
+        const urlTemplate = `${baseUrl}?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=${layer}&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&tk=${key}`;
+        
+        const provider = new Cesium.UrlTemplateImageryProvider({
+          url: urlTemplate,
+          subdomains: ['0', '1', '2', '3', '4', '5', '6', '7'],
+          maximumLevel: 18,
+          tilingScheme: new Cesium.GeographicTilingScheme(),
+          credit: '天地图'
+        });
+
+        const imageryLayer = viewer.imageryLayers.addImageryProvider(provider);
+        imageryLayer.alpha = alpha;
+        return imageryLayer;
+      } catch (error) {
+        console.error('创建天地图图层失败:', error);
+        return null;
+      }
+    }
+
+    // 初始化图层
+    function initLayers() {
+      // 清除默认图层
+      viewer.imageryLayers.removeAll();
+      
+      // 移除现有图层引用
+      leftLayer = null;
+      rightLayer = null;
+
+      // 创建左侧图层（天地图影像）
+      leftLayer = createTiandituLayer(viewModel.leftLayerType, viewModel.leftLayerAlpha);
+      // 设置图层显示在左侧
+      if (leftLayer) {
+        leftLayer.splitDirection = Cesium.SplitDirection.LEFT;
+      }
+      
+      // 创建右侧图层（天地图矢量）
+      rightLayer = createTiandituLayer(viewModel.rightLayerType, viewModel.rightLayerAlpha);
+      // 设置图层显示在右侧
+      if (rightLayer) {
+        rightLayer.splitDirection = Cesium.SplitDirection.RIGHT;
+      }
+
+      // 更新卷帘效果
+      updateSwipeEffect();
+    }
+
+    // 更新卷帘效果
+    function updateSwipeEffect() {
+      if (!leftLayer || !rightLayer) return;
+
+      // 将百分比转换为 0-1 之间的值
+      const splitPosition = viewModel.swipePosition / 100;
+      
+      // 使用 Cesium 内置的分屏功能
+      viewer.scene.splitPosition = splitPosition;
+      viewer.scene.imagerySplitPosition = splitPosition;
+
+      // 更新分割线位置
+      updateDividerPosition();
+    }
+
+    // 更新分割线位置
+    function updateDividerPosition() {
+      const divider = document.getElementById('swipeDivider');
+      if (divider) {
+        // 只更新垂直卷帘（Cesium 的 splitPosition 主要用于垂直分屏）
+        divider.style.left = viewModel.swipePosition + '%';
+        divider.style.top = '0';
+        divider.style.bottom = '0';
+        divider.style.width = '4px';
+        divider.style.height = 'auto';
+      }
+    }
+
+    // 初始化分割线拖拽
+    function initSwipeDivider() {
+      const divider = document.getElementById('swipeDivider');
+      if (!divider) return;
+
+      // 只使用原生事件处理，避免重复触发
+      divider.addEventListener('mousedown', function(e) {
+        isDragging = true;
+        e.preventDefault();
+        e.stopPropagation();
+      });
+
+      document.addEventListener('mousemove', function(e) {
+        if (!isDragging) return;
+
+        const container = document.getElementById('cesiumContainer');
+        const rect = container.getBoundingClientRect();
+        
+        // 只支持垂直卷帘
+        const x = e.clientX - rect.left;
+        const percentage = (x / rect.width) * 100;
+        viewModel.swipePosition = Math.max(0, Math.min(100, percentage));
+
+        updateSwipeEffect();
+        
+        // 更新 GUI 控制器显示
+        if (gui) {
+          const controller = gui.__controllers.find(c => c.property === 'swipePosition');
+          if (controller) {
+            controller.updateDisplay();
+          }
+        }
+      });
+
+      document.addEventListener('mouseup', function() {
+        isDragging = false;
+      });
+    }
+
+    // 创建 dat.gui 控制面板
+    const gui = new dat.GUI({ autoPlace: true });
+    gui.domElement.style.position = 'absolute';
+    gui.domElement.style.top = '10px';
+    gui.domElement.style.left = '10px';
+    gui.domElement.style.zIndex = '1001';
+
+    // 卷帘控制
+    gui.add(viewModel, 'swipePosition', 0, 100, 0.1)
+      .name('卷帘位置(%)')
+      .onChange(function(value) {
+        updateSwipeEffect();
+      });
+
+    // 天地图 Key 配置
+    gui.add(viewModel, 'tiandituKey')
+      .name('天地图Key')
+      .onChange(function(value) {
+        if (value && value !== 'your_tianditu_key') {
+          initLayers();
+        }
+      });
+
+    // 左侧图层设置
+    const leftFolder = gui.addFolder('左侧图层');
+    leftFolder.add(viewModel, 'leftLayerType', [
+      '天地图影像',
+      '天地图影像标注',
+      '天地图矢量',
+      '天地图矢量标注',
+      '天地图地形',
+      '天地图地形标注'
+    ])
+      .name('图层类型')
+      .onChange(function(value) {
+        initLayers();
+      });
+    leftFolder.add(viewModel, 'leftLayerAlpha', 0.0, 1.0)
+      .name('透明度')
+      .step(0.01)
+      .onChange(function(value) {
+        if (leftLayer) {
+          leftLayer.alpha = value;
+        }
+      });
+    leftFolder.open();
+
+    // 右侧图层设置
+    const rightFolder = gui.addFolder('右侧图层');
+    rightFolder.add(viewModel, 'rightLayerType', [
+      '天地图影像',
+      '天地图影像标注',
+      '天地图矢量',
+      '天地图矢量标注',
+      '天地图地形',
+      '天地图地形标注'
+    ])
+      .name('图层类型')
+      .onChange(function(value) {
+        initLayers();
+      });
+    rightFolder.add(viewModel, 'rightLayerAlpha', 0.0, 1.0)
+      .name('透明度')
+      .step(0.01)
+      .onChange(function(value) {
+        if (rightLayer) {
+          rightLayer.alpha = value;
+        }
+      });
+    rightFolder.open();
+
+    // 初始化
+    initLayers();
+    initSwipeDivider();
+
+  </script>
+</body>
+</html>
+

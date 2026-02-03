@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cesium 地形夸大示例</title>
+  <style>
+    body, html {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: Arial, sans-serif;
+      overflow: hidden;
+    }
+    
+    .cesium-container {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
+  </style>
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+  <script src="https://cdn.bootcdn.net/ajax/libs/dat-gui/0.7.9/dat.gui.min.js"></script>
+</head>
+<body>
+  <div id="cesiumContainer" class="cesium-container"></div>
+  <script>
+    // 初始化 Cesium Viewer
+    const viewer = new Cesium.Viewer('cesiumContainer', {
+      terrainProvider: new Cesium.EllipsoidTerrainProvider(),
+      geocoder: false,
+      homeButton: false,
+      infoBox: false,
+      sceneModePicker: false,
+      selectionIndicator: false,
+      navigationHelpButton: false,
+    });
+
+    // 地形夸大参数
+    const terrainParams = {
+      exaggeration: 1.0,  // 默认不夸大
+      relativeHeight: 0.0,  // 参考高度，默认 0.0（相对于椭球体表面）
+      showTerrain: true
+    };
+
+    // 设置地形夸大的辅助函数
+    function setTerrainExaggeration(value) {
+      if (viewer && viewer.scene) {
+        // 设置地形夸大
+        viewer.scene.verticalExaggeration = value;
+        
+        // 强制场景渲染
+        viewer.scene.requestRender();
+        
+        // 检查地形提供者类型
+        const providerName = viewer.terrainProvider ? viewer.terrainProvider.constructor.name : 'Unknown';
+        console.log('地形夸大设置为:', value, '当前地形提供者:', providerName);
+        
+        // 如果是椭球体，提示用户
+        if (providerName === 'EllipsoidTerrainProvider') {
+          console.warn('当前使用椭球体地形，夸大效果不明显。请确保地形数据已加载。');
+        }
+      } else {
+        console.warn('场景未准备好，无法设置地形夸大');
+      }
+    }
+
+    // 设置参考高度的辅助函数
+    function setRelativeHeight(value) {
+      if (viewer && viewer.scene) {
+        // 设置参考高度
+        viewer.scene.verticalExaggerationRelativeHeight = value;
+        
+        // 强制场景渲染
+        viewer.scene.requestRender();
+        
+        console.log('参考高度设置为:', value, '米');
+      } else {
+        console.warn('场景未准备好，无法设置参考高度');
+      }
+    }
+
+    // 初始化时设置地形夸大和参考高度
+    setTimeout(function() {
+      setTerrainExaggeration(terrainParams.exaggeration);
+      setRelativeHeight(terrainParams.relativeHeight);
+    }, 100);
+
+    // 创建 dat.gui 控制面板
+    const gui = new dat.GUI({ autoPlace: true });
+    gui.domElement.style.position = 'absolute';
+    gui.domElement.style.top = '10px';
+    gui.domElement.style.left = '10px';
+    gui.domElement.style.zIndex = '1000';
+
+    // 添加地形夸大控制器
+    const exaggerationController = gui.add(terrainParams, 'exaggeration', 0, 10)
+      .name('地形夸大')
+      .step(0.1)
+      .onChange(function(value) {
+        // 设置地形夸大
+        setTerrainExaggeration(value);
+      });
+
+    // 添加参考高度控制器
+    const relativeHeightController = gui.add(terrainParams, 'relativeHeight', -10000, 10000)
+      .name('参考高度 (米)')
+      .step(100)
+      .onChange(function(value) {
+        // 设置参考高度
+        setRelativeHeight(value);
+      });
+
+    // 添加地形显示/隐藏控制器
+    const terrainController = gui.add(terrainParams, 'showTerrain')
+      .name('显示地形')
+      .onChange(function(value) {
+        if (value) {
+          // 显示地形
+          loadTerrain();
+        } else {
+          // 隐藏地形，使用椭球体
+          viewer.terrainProvider = new Cesium.EllipsoidTerrainProvider();
+          // 保持夸大设置
+          setTerrainExaggeration(terrainParams.exaggeration);
+          setRelativeHeight(terrainParams.relativeHeight);
+        }
+      });
+
+    // 添加刷新地形按钮
+    const refreshTerrain = function() {
+      const currentExaggeration = terrainParams.exaggeration;
+      const currentProvider = viewer.terrainProvider;
+      // 重新设置地形提供者以触发更新
+      viewer.terrainProvider = new Cesium.EllipsoidTerrainProvider();
+      setTimeout(function() {
+        viewer.terrainProvider = currentProvider;
+        setTerrainExaggeration(currentExaggeration);
+        setRelativeHeight(terrainParams.relativeHeight);
+      }, 100);
+    };
+    gui.add({ refresh: refreshTerrain }, 'refresh').name('刷新地形');
+
+    // 加载地形
+    function loadTerrain() {
+      // 尝试使用 Cesium World Terrain（需要 Ion token，如果失败则使用其他方法）
+      Cesium.createWorldTerrainAsync({
+        requestWaterMask: false,
+        requestVertexNormals: true,
+      }).then(function(terrainProvider) {
+        console.log('成功加载 Cesium World Terrain');
+        viewer.terrainProvider = terrainProvider;
+        
+        setTerrainExaggeration(terrainParams.exaggeration);
+        setRelativeHeight(terrainParams.relativeHeight);
+        // 定位到有明显地形起伏的位置
+        viewer.camera.setView({
+          destination: Cesium.Cartesian3.fromDegrees(86.9250, 27.9881, 200000),
+          orientation: {
+            heading: Cesium.Math.toRadians(0),
+            pitch: Cesium.Math.toRadians(-45),
+            roll: 0.0
+          }
+        });
+      }).catch(function(error) {
+        console.warn('加载 Cesium World Terrain 失败，尝试使用 ArcGIS 地形:', error);
+        // 如果 Cesium Ion 不可用，尝试使用 ArcGIS 地形服务
+        try {
+          const arcGISTerrainProvider = new Cesium.ArcGisMapServerTerrainProvider({
+            url: 'https://elevation3d.arcgis.com/arcgis/rest/services/WorldElevation3D/Terrain3D/ImageServer'
+          });
+          viewer.terrainProvider = arcGISTerrainProvider;
+          console.log('使用 ArcGIS 地形服务');
+          setTimeout(function() {
+            setTerrainExaggeration(terrainParams.exaggeration);
+            setRelativeHeight(terrainParams.relativeHeight);
+            // 定位到有明显地形起伏的位置
+            viewer.camera.setView({
+              destination: Cesium.Cartesian3.fromDegrees(86.9250, 27.9881, 200000), // 珠穆朗玛峰附近
+              orientation: {
+                heading: Cesium.Math.toRadians(0),
+                pitch: Cesium.Math.toRadians(-45),
+                roll: 0.0
+              }
+            });
+          }, 1000);
+        } catch (arcError) {
+          console.error('加载 ArcGIS 地形也失败，使用椭球体:', arcError);
+          // 如果都失败，使用默认地形
+          viewer.terrainProvider = new Cesium.EllipsoidTerrainProvider();
+          setTerrainExaggeration(terrainParams.exaggeration);
+          setRelativeHeight(terrainParams.relativeHeight);
+          // 提示用户
+          console.warn('注意：当前使用椭球体地形，地形夸大效果不明显。请确保有网络连接以加载真实地形数据。');
+        }
+      });
+    }
+
+    // 初始化加载地形
+    loadTerrain();
+
+    // 添加一些预设按钮
+    const presets = {
+      '正常 (1x)': () => {
+        terrainParams.exaggeration = 1.0;
+        exaggerationController.updateDisplay();
+        setTerrainExaggeration(1.0);
+      },
+      '轻微夸大 (2x)': () => {
+        terrainParams.exaggeration = 2.0;
+        exaggerationController.updateDisplay();
+        setTerrainExaggeration(2.0);
+      },
+      '中等夸大 (5x)': () => {
+        terrainParams.exaggeration = 5.0;
+        exaggerationController.updateDisplay();
+        setTerrainExaggeration(5.0);
+      },
+      '高度夸大 (10x)': () => {
+        terrainParams.exaggeration = 10.0;
+        exaggerationController.updateDisplay();
+        setTerrainExaggeration(10.0);
+      }
+    };
+
+    const presetFolder = gui.addFolder('预设');
+    Object.keys(presets).forEach(key => {
+      presetFolder.add(presets, key);
+    });
+    presetFolder.open();
+
+  </script>
+</body>
+</html>
+

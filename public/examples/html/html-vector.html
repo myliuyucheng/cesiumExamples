@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cesium 矢量地图示例</title>
+  <style>
+    body, html {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: Arial, sans-serif;
+      overflow: hidden;
+    }
+    
+    .cesium-container {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+  </style>
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+  <script src="https://cdn.bootcdn.net/ajax/libs/dat-gui/0.7.9/dat.gui.min.js"></script>
+</head>
+<body>
+  <div id="cesiumContainer" class="cesium-container"></div>
+  <script>
+    // 初始化 Cesium Viewer
+    const viewer = new Cesium.Viewer('cesiumContainer', {
+      geocoder: false,
+      homeButton: false,
+      infoBox: false,
+      sceneModePicker: false,
+      selectionIndicator: false,
+      navigationHelpButton: false,
+    });
+
+    // 获取场景对象
+    const scene = viewer.scene;
+
+    // 矢量地图控制参数
+    const viewModel = {
+      vectorService: '高德矢量',
+      showVector: true,
+      vectorAlpha: 1.0
+    };
+
+    // 当前矢量数据源
+    let currentVectorDataSource = null;
+
+    // 创建矢量地图图层
+    async function createVectorLayer(serviceName) {
+      let geojsonData = null;
+      let styleOptions = null;
+      
+      switch(serviceName) {
+        case '高德矢量':
+          // 高德地图矢量图层（使用GeoJSON数据源作为示例）
+          geojsonData = {
+            type: 'FeatureCollection',
+            features: [
+              {
+                type: 'Feature',
+                geometry: {
+                  type: 'Polygon',
+                  coordinates: [[
+                    [116.2, 39.7],
+                    [116.6, 39.7],
+                    [116.6, 40.1],
+                    [116.2, 40.1],
+                    [116.2, 39.7]
+                  ]]
+                },
+                properties: {
+                  name: '北京区域'
+                }
+              },
+              {
+                type: 'Feature',
+                geometry: {
+                  type: 'LineString',
+                  coordinates: [
+                    [116.3974, 39.9093],
+                    [121.4737, 31.2304]
+                  ]
+                },
+                properties: {
+                  name: '北京-上海'
+                }
+              },
+              {
+                type: 'Feature',
+                geometry: {
+                  type: 'Point',
+                  coordinates: [116.3974, 39.9093]
+                },
+                properties: {
+                  name: '北京'
+                }
+              }
+            ]
+          };
+          
+          styleOptions = {
+            stroke: Cesium.Color.BLUE,
+            fill: Cesium.Color.BLUE.withAlpha(0.3),
+            strokeWidth: 2,
+            markerColor: Cesium.Color.RED,
+            markerSize: 48
+          };
+          break;
+          
+        case 'GeoJSON示例':
+          // 使用GeoJSON数据源
+          geojsonData = {
+            type: 'FeatureCollection',
+            features: [
+              {
+                type: 'Feature',
+                geometry: {
+                  type: 'Polygon',
+                  coordinates: [[
+                    [116.3, 39.8],
+                    [116.5, 39.8],
+                    [116.5, 40.0],
+                    [116.3, 40.0],
+                    [116.3, 39.8]
+                  ]]
+                },
+                properties: {
+                  name: '示例区域'
+                }
+              }
+            ]
+          };
+          
+          styleOptions = {
+            stroke: Cesium.Color.GREEN,
+            fill: Cesium.Color.GREEN.withAlpha(0.3),
+            strokeWidth: 3
+          };
+          break;
+          
+        default:
+          return null;
+      }
+      
+      // 创建Blob URL来加载GeoJSON数据
+      const blob = new Blob([JSON.stringify(geojsonData)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      
+      // 使用GeoJsonDataSource加载数据
+      const dataSource = await Cesium.GeoJsonDataSource.load(url, styleOptions);
+      
+      // 清理Blob URL
+      URL.revokeObjectURL(url);
+      
+      return dataSource;
+    }
+
+    // 初始化矢量地图
+    async function initVectorMap() {
+      // 清除现有数据源
+      if (currentVectorDataSource) {
+        viewer.dataSources.remove(currentVectorDataSource);
+        currentVectorDataSource = null;
+      }
+
+      // 创建矢量图层
+      try {
+        currentVectorDataSource = await createVectorLayer(viewModel.vectorService);
+        if (currentVectorDataSource) {
+          viewer.dataSources.add(currentVectorDataSource);
+          
+          // 缩放到数据范围
+          viewer.zoomTo(currentVectorDataSource);
+          
+          // 应用初始设置
+          applyVectorSettings();
+        }
+      } catch (error) {
+        console.error('加载矢量数据失败:', error);
+      }
+    }
+
+    // 应用矢量设置
+    function applyVectorSettings() {
+      if (currentVectorDataSource) {
+        currentVectorDataSource.show = viewModel.showVector;
+        
+        // 更新所有实体的显示
+        currentVectorDataSource.entities.values.forEach(entity => {
+          entity.show = viewModel.showVector;
+        });
+      }
+    }
+
+    // 切换矢量服务
+    async function switchVectorService(serviceName) {
+      await initVectorMap();
+    }
+
+    // 创建 dat.gui 控制面板
+    const gui = new dat.GUI({ autoPlace: true });
+    gui.domElement.style.position = 'absolute';
+    gui.domElement.style.top = '10px';
+    gui.domElement.style.left = '10px';
+    gui.domElement.style.zIndex = '1000';
+
+    // 添加矢量服务选择器
+    gui.add(viewModel, 'vectorService', ['高德矢量', 'GeoJSON示例'])
+      .name('矢量服务')
+      .onChange(function(value) {
+        switchVectorService(value);
+      });
+
+    // 添加矢量显示开关
+    gui.add(viewModel, 'showVector')
+      .name('显示矢量')
+      .onChange(function(value) {
+        applyVectorSettings();
+      });
+
+    // 添加透明度控制器
+    gui.add(viewModel, 'vectorAlpha', 0.0, 1.0)
+      .name('透明度')
+      .step(0.01)
+      .onChange(function(value) {
+        applyVectorSettings();
+      });
+
+    // 初始化矢量地图
+    initVectorMap();
+
+    // 设置初始相机位置
+    viewer.camera.setView({
+      destination: Cesium.Cartesian3.fromDegrees(116.3974, 39.9093, 500000),
+      orientation: {
+        heading: Cesium.Math.toRadians(0.0),
+        pitch: Cesium.Math.toRadians(-45.0),
+        roll: 0.0
+      }
+    });
+  </script>
+</body>
+</html>
+

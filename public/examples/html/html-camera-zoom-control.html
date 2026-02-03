@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cesium 相机缩放控制</title>
+  <style>
+    body, html {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: Arial, sans-serif;
+      overflow: hidden;
+    }
+    
+    .cesium-container {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    .control-panel {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      background: rgba(42, 42, 42, 0.9);
+      color: white;
+      padding: 15px;
+      border-radius: 5px;
+      z-index: 1000;
+      max-width: 380px;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+    }
+
+    .control-panel h3 {
+      margin: 0 0 15px 0;
+      font-size: 16px;
+      color: #4fc3f7;
+      border-bottom: 1px solid #555;
+      padding-bottom: 8px;
+    }
+
+    .control-panel .control-group {
+      margin-bottom: 15px;
+    }
+
+    .control-panel label {
+      display: block;
+      margin-bottom: 8px;
+      font-size: 14px;
+      cursor: pointer;
+    }
+
+    .control-panel input[type="radio"] {
+      margin-right: 8px;
+      cursor: pointer;
+    }
+
+    .control-panel .description {
+      font-size: 12px;
+      color: #aaa;
+      margin-top: 5px;
+      line-height: 1.4;
+      padding-left: 20px;
+    }
+
+  </style>
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+</head>
+<body>
+  <div id="cesiumContainer" class="cesium-container"></div>
+  
+  <div class="control-panel">
+    <h3>缩放事件类型配置</h3>
+    
+    <div class="control-group">
+      <label>操作模式</label>
+      <div style="display: flex; flex-direction: column; gap: 8px;">
+        <label style="display: flex; align-items: center;">
+          <input type="radio" name="zoomMode" value="middleRotate" checked onchange="changeZoomMode(this.value)">
+          <span>中键旋转模式</span>
+        </label>
+        <div class="description">右键拖拽缩放，中键拖拽旋转</div>
+        
+        <label style="display: flex; align-items: center;">
+          <input type="radio" name="zoomMode" value="rightRotate" onchange="changeZoomMode(this.value)">
+          <span>右键旋转模式</span>
+        </label>
+        <div class="description">中键拖拽缩放，右键拖拽旋转</div>
+      </div>
+    </div>
+
+  </div>
+
+  <script>
+    // 初始化 Cesium Viewer
+    const viewer = new Cesium.Viewer('cesiumContainer', {
+      geocoder: false,
+      homeButton: false,
+      infoBox: false,
+      sceneModePicker: false,
+      selectionIndicator: true,
+      navigationHelpButton: false,
+    });
+
+    // 初始化相机位置
+    viewer.camera.setView({
+      destination: Cesium.Cartesian3.fromDegrees(116.3974, 39.9093, 50000),
+      orientation: {
+        heading: Cesium.Math.toRadians(0.0),
+        pitch: Cesium.Math.toRadians(-45.0),
+        roll: 0.0
+      }
+    });
+
+    const controller = viewer.scene.screenSpaceCameraController;
+
+    // 切换缩放模式
+    function changeZoomMode(mode) {
+
+      if (mode === 'middleRotate') {
+        // 中键旋转模式：右键拖拽缩放，中键拖拽旋转
+        // 设置俯仰方向为正常（非反向）
+        controller.invertTranslate = false;
+        
+        // 配置缩放事件类型：右键拖拽、滚轮、双指缩放
+        controller.zoomEventTypes = [
+          Cesium.CameraEventType.RIGHT_DRAG,
+          Cesium.CameraEventType.WHEEL,
+          Cesium.CameraEventType.PINCH
+        ];
+        
+        // 配置俯仰旋转事件类型：中键拖拽、双指缩放
+        controller.tiltEventTypes = [
+          Cesium.CameraEventType.MIDDLE_DRAG,
+          Cesium.CameraEventType.PINCH
+        ];
+        
+        // 配置旋转事件类型：中键拖拽
+        controller.rotateEventTypes = [
+          Cesium.CameraEventType.MIDDLE_DRAG
+        ];
+      } else if (mode === 'rightRotate') {
+        // 右键旋转模式：中键拖拽缩放，右键拖拽旋转
+        // 设置俯仰方向为反向
+        controller.invertTranslate = true;
+        
+        // 配置缩放事件类型：滚轮、中键拖拽
+        controller.zoomEventTypes = [
+          Cesium.CameraEventType.WHEEL,
+          Cesium.CameraEventType.MIDDLE_DRAG
+        ];
+        
+        // 配置俯仰旋转事件类型：右键拖拽
+        controller.tiltEventTypes = [
+          Cesium.CameraEventType.RIGHT_DRAG
+        ];
+        
+        // 配置旋转事件类型：右键拖拽
+        controller.rotateEventTypes = [
+          Cesium.CameraEventType.RIGHT_DRAG
+        ];
+      }
+    }
+
+    // 初始化默认模式
+    changeZoomMode('middleRotate');
+
+  </script>
+</body>
+</html>

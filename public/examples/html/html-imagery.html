@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cesium 影像图层示例</title>
+  <style>
+    body, html {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: Arial, sans-serif;
+      overflow: hidden;
+    }
+    
+    .cesium-container {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+  </style>
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+  <script src="https://cdn.bootcdn.net/ajax/libs/dat-gui/0.7.9/dat.gui.min.js"></script>
+</head>
+<body>
+  <div id="cesiumContainer" class="cesium-container"></div>
+  <script>
+    // 初始化 Cesium Viewer
+    const viewer = new Cesium.Viewer('cesiumContainer', {
+      geocoder: false,
+      homeButton: false,
+      infoBox: false,
+      sceneModePicker: false,
+      selectionIndicator: false,
+      navigationHelpButton: false,
+    });
+
+    // 获取场景对象
+    const scene = viewer.scene;
+
+    // 影像图层控制参数
+    const viewModel = {
+      imageryService: '高德地图',
+      showImagery: true,
+      imageryAlpha: 1.0,
+      imageryBrightness: 1.0,
+      imageryContrast: 1.0,
+      imageryHue: 0.0,
+      imagerySaturation: 1.0,
+      imageryGamma: 1.0,
+      tiandituKey: 'your_tianditu_key'  // 天地图key（使用天地图时需要）
+    };
+
+    // 当前影像图层
+    let currentImageryLayer = null;
+
+    // 创建影像图层
+    function createImageryLayer(serviceName) {
+      let provider = null;
+      
+      switch(serviceName) {
+        case '高德地图':
+          provider = new Cesium.UrlTemplateImageryProvider({
+            url: 'https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',
+            subdomains: ['1', '2', '3', '4'],
+            maximumLevel: 18
+          });
+          break;
+        case '天地图':
+          const tiandituKey = viewModel.tiandituKey;
+          const layer = 'img';  // 影像图层
+          const baseUrl = `http://t{s}.tianditu.gov.cn/${layer}_w/wmts`;
+          const urlTemplate = `${baseUrl}?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=${layer}&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&tk=${tiandituKey}`;
+          
+          provider = new Cesium.UrlTemplateImageryProvider({
+            url: urlTemplate,
+            subdomains: ['0', '1', '2', '3', '4', '5', '6', '7'],
+            maximumLevel: 18,
+            tilingScheme: new Cesium.GeographicTilingScheme(),
+            credit: '天地图'
+          });
+          break;
+        case 'OpenStreetMap':
+          provider = new Cesium.OpenStreetMapImageryProvider({
+            url: 'https://a.tile.openstreetmap.org/'
+          });
+          break;
+        default:
+          provider = new Cesium.UrlTemplateImageryProvider({
+            url: 'https://webrd01.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',
+            maximumLevel: 18
+          });
+      }
+      
+      return provider;
+    }
+
+    // 初始化影像图层
+    function initImagery() {
+      // 清除默认影像图层
+      viewer.imageryLayers.removeAll();
+
+      // 创建影像图层
+      const provider = createImageryLayer(viewModel.imageryService);
+      currentImageryLayer = viewer.imageryLayers.addImageryProvider(provider);
+
+      // 应用初始设置
+      applyImagerySettings();
+    }
+
+    // 切换影像服务
+    function switchImageryService(serviceName) {
+      if (currentImageryLayer) {
+        viewer.imageryLayers.remove(currentImageryLayer);
+      }
+      
+      const provider = createImageryLayer(serviceName);
+      currentImageryLayer = viewer.imageryLayers.addImageryProvider(provider);
+      applyImagerySettings();
+    }
+
+    // 应用影像图层设置
+    function applyImagerySettings() {
+      if (currentImageryLayer) {
+        currentImageryLayer.show = viewModel.showImagery;
+        currentImageryLayer.alpha = viewModel.imageryAlpha;
+        currentImageryLayer.brightness = viewModel.imageryBrightness;
+        currentImageryLayer.contrast = viewModel.imageryContrast;
+        currentImageryLayer.hue = viewModel.imageryHue;
+        currentImageryLayer.saturation = viewModel.imagerySaturation;
+        currentImageryLayer.gamma = viewModel.imageryGamma;
+      }
+    }
+
+    // 创建 dat.gui 控制面板
+    const gui = new dat.GUI({ autoPlace: true });
+    gui.domElement.style.position = 'absolute';
+    gui.domElement.style.top = '10px';
+    gui.domElement.style.left = '10px';
+    gui.domElement.style.zIndex = '1000';
+
+    // 添加影像服务选择器
+    const serviceController = gui.add(viewModel, 'imageryService', ['高德地图', '天地图', 'OpenStreetMap'])
+      .name('影像服务')
+      .onChange(function(value) {
+        switchImageryService(value);
+        // 根据服务类型显示/隐藏key输入框
+        if (value === '天地图') {
+          keyController.domElement.style.display = '';
+        } else {
+          keyController.domElement.style.display = 'none';
+        }
+      });
+
+    // 添加影像显示开关
+    gui.add(viewModel, 'showImagery')
+      .name('显示影像')
+      .onChange(function(value) {
+        applyImagerySettings();
+      });
+
+    // 添加透明度控制器
+    gui.add(viewModel, 'imageryAlpha', 0.0, 1.0)
+      .name('透明度')
+      .step(0.01)
+      .onChange(function(value) {
+        applyImagerySettings();
+      });
+
+    // 添加亮度控制器
+    gui.add(viewModel, 'imageryBrightness', 0.0, 3.0)
+      .name('亮度')
+      .step(0.1)
+      .onChange(function(value) {
+        applyImagerySettings();
+      });
+
+    // 添加对比度控制器
+    gui.add(viewModel, 'imageryContrast', 0.0, 3.0)
+      .name('对比度')
+      .step(0.1)
+      .onChange(function(value) {
+        applyImagerySettings();
+      });
+
+    // 添加色调控制器
+    gui.add(viewModel, 'imageryHue', -1.0, 1.0)
+      .name('色调')
+      .step(0.01)
+      .onChange(function(value) {
+        applyImagerySettings();
+      });
+
+    // 添加饱和度控制器
+    gui.add(viewModel, 'imagerySaturation', 0.0, 3.0)
+      .name('饱和度')
+      .step(0.1)
+      .onChange(function(value) {
+        applyImagerySettings();
+      });
+
+    // 添加伽马控制器
+    gui.add(viewModel, 'imageryGamma', 0.01, 3.0)
+      .name('伽马')
+      .step(0.01)
+      .onChange(function(value) {
+        applyImagerySettings();
+      });
+
+    // 添加重置按钮
+    const resetFunction = function() {
+      viewModel.showImagery = true;
+      viewModel.imageryAlpha = 1.0;
+      viewModel.imageryBrightness = 1.0;
+      viewModel.imageryContrast = 1.0;
+      viewModel.imageryHue = 0.0;
+      viewModel.imagerySaturation = 1.0;
+      viewModel.imageryGamma = 1.0;
+      gui.updateDisplay();
+      applyImagerySettings();
+    };
+    gui.add({ reset: resetFunction }, 'reset').name('重置');
+
+    // 最后添加天地图key输入框
+    const keyController = gui.add(viewModel, 'tiandituKey')
+      .name('天地图Key')
+      .onChange(function(value) {
+        // 如果当前是天地图服务且key改变，重新加载
+        if (viewModel.imageryService === '天地图' && value && value !== 'your_tianditu_key') {
+          switchImageryService('天地图');
+        }
+      });
+    
+    // 初始时隐藏key输入框（默认不是天地图）
+    keyController.domElement.style.display = 'none';
+
+    // 初始化影像图层
+    initImagery();
+
+    // 设置初始相机位置
+    viewer.camera.setView({
+      destination: Cesium.Cartesian3.fromDegrees(116.3974, 39.9093, 100000),
+      orientation: {
+        heading: Cesium.Math.toRadians(0.0),
+        pitch: Cesium.Math.toRadians(-45.0),
+        roll: 0.0
+      }
+    });
+  </script>
+</body>
+</html>
+

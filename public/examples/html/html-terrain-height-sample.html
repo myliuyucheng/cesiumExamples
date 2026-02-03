@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cesium 绘制区域并采样高度</title>
+  <style>
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      font-family: Arial, sans-serif;
+    }
+    #cesiumContainer {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+    .panel {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      background: rgba(42, 42, 42, 0.9);
+      color: #fff;
+      padding: 12px 14px;
+      border-radius: 6px;
+      font-size: 12px;
+      line-height: 1.6;
+      min-width: 220px;
+      z-index: 1000;
+    }
+    .status {
+      position: absolute;
+      bottom: 10px;
+      left: 10px;
+      background: rgba(42, 42, 42, 0.9);
+      color: #fff;
+      padding: 10px 14px;
+      border-radius: 6px;
+      font-size: 12px;
+      z-index: 1000;
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 6px;
+      margin-left: 4px;
+      border-radius: 4px;
+      background: #1e90ff;
+      font-size: 11px;
+      color: #fff;
+    }
+  </style>
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+  <script src="https://cdn.bootcdn.net/ajax/libs/dat-gui/0.7.9/dat.gui.min.js"></script>
+  <script src="https://unpkg.com/@turf/turf@6/turf.min.js"></script>
+</head>
+<body>
+  <div id="cesiumContainer"></div>
+  <div id="infoPanel" class="panel" style="display:none;">
+    <div>采样点数：<span id="sampleCount">-</span></div>
+    <div>最小高程：<span id="minHeight">-</span> m</div>
+    <div>最大高程：<span id="maxHeight">-</span> m</div>
+    <div>平均高程：<span id="avgHeight">-</span> m</div>
+    <div>采样间距：<span id="spacingLabel">-</span> m</div>
+  </div>
+  <div id="statusPanel" class="status">单击添加点，双击完成绘制</div>
+
+  <script>
+    // 初始化 Viewer
+    const viewer = new Cesium.Viewer('cesiumContainer', {
+      geocoder: false,
+      homeButton: false,
+      sceneModePicker: false,
+      baseLayerPicker: false,
+      navigationHelpButton: false,
+      animation: false,
+      timeline: false,
+      infoBox: false,
+      selectionIndicator: false,
+    });
+
+    viewer.scene.globe.depthTestAgainstTerrain = true;
+
+    // 状态
+    let drawing = false;
+    let drawingPositions = [];
+    let drawingEntity = null;
+    let polygonEntity = null;
+    let samplesPrimitive = null;
+    let handler = null;
+
+    const viewModel = {
+      spacing: 300, // 采样间距（米）
+      startDraw: startDrawing,
+      clearAll: clearAll,
+    };
+
+    // 加载全球地形
+    Cesium.createWorldTerrainAsync({
+      requestVertexNormals: true,
+    }).then(tp => {
+      viewer.terrainProvider = tp;
+    });
+
+    function setStatus(text, type = 'info') {
+      const panel = document.getElementById('statusPanel');
+      panel.textContent = text;
+      if (type === 'error') {
+        panel.style.color = '#ff6b6b';
+      } else if (type === 'success') {
+        panel.style.color = '#51cf66';
+      } else {
+        panel.style.color = '#fff';
+      }
+    }
+
+    function updateStats({ count, min, max, avg, spacing }) {
+      document.getElementById('infoPanel').style.display = 'block';
+      document.getElementById('sampleCount').textContent = count;
+      document.getElementById('minHeight').textContent = min.toFixed(2);
+      document.getElementById('maxHeight').textContent = max.toFixed(2);
+      document.getElementById('avgHeight').textContent = avg.toFixed(2);
+      document.getElementById('spacingLabel').textContent = spacing;
+    }
+
+    function clearSamples() {
+      if (samplesPrimitive) {
+        viewer.scene.primitives.remove(samplesPrimitive);
+        samplesPrimitive = null;
+      }
+    }
+
+    function clearDrawing() {
+      drawingPositions = [];
+      if (drawingEntity) {
+        viewer.entities.remove(drawingEntity);
+        drawingEntity = null;
+      }
+      if (polygonEntity) {
+        viewer.entities.remove(polygonEntity);
+        polygonEntity = null;
+      }
+      if (handler) {
+        handler.destroy();
+        handler = null;
+      }
+      drawing = false;
+    }
+
+    function clearAll() {
+      clearDrawing();
+      clearSamples();
+      document.getElementById('infoPanel').style.display = 'none';
+      setStatus('单击添加点，双击完成绘制');
+    }
+
+    function startDrawing() {
+      clearAll();
+      drawing = true;
+      handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+
+      handler.setInputAction(click => {
+        const cartesian = viewer.scene.pickPosition(click.position);
+        if (!cartesian) return;
+        drawingPositions.push(cartesian);
+
+        if (drawingEntity) {
+          viewer.entities.remove(drawingEntity);
+        }
+
+        drawingEntity = viewer.entities.add({
+          polyline: {
+            positions: drawingPositions,
+            width: 2,
+            material: Cesium.Color.CYAN,
+            clampToGround: true,
+          }
+        });
+      }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+
+      handler.setInputAction(click => {
+        if (drawingPositions.length < 3) {
+          setStatus('至少需要3个点才能形成多边形', 'error');
+          return;
+        }
+        finishDrawing();
+      }, Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
+
+      handler.setInputAction(movement => {
+        if (!drawingEntity || drawingPositions.length === 0) return;
+        const cartesian = viewer.scene.pickPosition(movement.endPosition);
+        if (!cartesian) return;
+        const preview = [...drawingPositions, cartesian];
+        drawingEntity.polyline.positions = preview;
+      }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
+
+      setStatus('绘制中：单击添加点，双击完成');
+    }
+
+    async function finishDrawing() {
+      drawing = false;
+      if (handler) {
+        handler.destroy();
+        handler = null;
+      }
+
+      // 去除预览线
+      if (drawingEntity) {
+        viewer.entities.remove(drawingEntity);
+        drawingEntity = null;
+      }
+
+      // 确保闭合
+      const positions = [...drawingPositions];
+      if (!Cesium.Cartesian3.equals(positions[0], positions[positions.length - 1])) {
+        positions.push(positions[0]);
+      }
+
+      // 显示闭合多边形
+      polygonEntity = viewer.entities.add({
+        polygon: {
+          hierarchy: positions,
+          material: Cesium.Color.CYAN.withAlpha(0.2),
+          outline: true,
+          outlineColor: Cesium.Color.CYAN,
+          perPositionHeight: true,
+        }
+      });
+
+      const cartographics = positions.map(p => Cesium.Cartographic.fromCartesian(p));
+      const coords = cartographics.map(c => [c.longitude, c.latitude]);
+      const polygon = turf.polygon([coords]);
+
+      await sampleHeightsInPolygon(polygon);
+      viewer.flyTo(polygonEntity);
+      setStatus('完成：可重新绘制或调整采样间距', 'success');
+    }
+
+    async function sampleHeightsInPolygon(polygon) {
+      clearSamples();
+
+      const terrainProvider = viewer.terrainProvider;
+      if (!terrainProvider || terrainProvider instanceof Cesium.EllipsoidTerrainProvider) {
+        setStatus('地形数据未准备好，请稍后再试', 'error');
+        return;
+      }
+
+      // 使用 Turf 生成掩膜网格
+      const bbox = turf.bbox(polygon);
+      const stepKm = viewModel.spacing / 1000;
+      const grid = turf.pointGrid(bbox, stepKm, { mask: polygon, units: 'kilometers' });
+
+      if (!grid.features.length) {
+        setStatus('区域过小或间距过大，未生成采样点', 'error');
+        return;
+      }
+
+      const points = grid.features.map(f => new Cesium.Cartographic(f.geometry.coordinates[0], f.geometry.coordinates[1]));
+
+      let updated;
+      try {
+        updated = await Cesium.sampleTerrainMostDetailed(terrainProvider, points);
+      } catch (e) {
+        updated = await Cesium.sampleTerrain(terrainProvider, 11, points);
+      }
+
+      if (!updated || !updated.length) {
+        setStatus('采样失败', 'error');
+        return;
+      }
+
+      // 统计
+      const heights = updated.map(p => p.height).filter(h => typeof h === 'number' && !isNaN(h));
+      const min = Math.min(...heights);
+      const max = Math.max(...heights);
+      const avg = heights.reduce((s, h) => s + h, 0) / heights.length;
+
+      // 可视化采样点
+      samplesPrimitive = viewer.scene.primitives.add(new Cesium.PointPrimitiveCollection());
+      updated.forEach(p => {
+        samplesPrimitive.add({
+          position: Cesium.Cartographic.toCartesian(p),
+          color: Cesium.Color.YELLOW.withAlpha(0.9),
+          pixelSize: 6,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY,
+        });
+      });
+
+      updateStats({
+        count: heights.length,
+        min,
+        max,
+        avg,
+        spacing: viewModel.spacing,
+      });
+    }
+
+    // GUI 控件
+    const gui = new dat.GUI({ autoPlace: true });
+    gui.domElement.style.position = 'absolute';
+    gui.domElement.style.top = '10px';
+    gui.domElement.style.left = '10px';
+    gui.domElement.style.zIndex = '1000';
+
+    gui.add(viewModel, 'startDraw').name('开始绘制区域');
+    gui.add(viewModel, 'spacing', 50, 1000, 50).name('采样间距(米)').onFinishChange(() => {
+      // 已有多边形时重新采样
+      if (polygonEntity) {
+        const positions = polygonEntity.polygon.hierarchy.getValue(Cesium.JulianDate.now()).positions;
+        const cartographics = positions.map(p => Cesium.Cartographic.fromCartesian(p));
+        const coords = cartographics.map(c => [c.longitude, c.latitude]);
+        const polygon = turf.polygon([coords]);
+        sampleHeightsInPolygon(polygon);
+      }
+    });
+    gui.add(viewModel, 'clearAll').name('清除');
+  </script>
+</body>
+</html>

@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cesium GLB 模型示例</title>
+  <style>
+    body, html {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: Arial, sans-serif;
+      overflow: hidden;
+    }
+    
+    .cesium-container {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+  </style>
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+  <script src="https://cdn.bootcdn.net/ajax/libs/dat-gui/0.7.9/dat.gui.min.js"></script>
+</head>
+<body>
+  <div id="cesiumContainer" class="cesium-container"></div>
+  <script>
+    // 初始化 Cesium Viewer
+    const viewer = new Cesium.Viewer('cesiumContainer', {
+      geocoder: false,
+      homeButton: false,
+      infoBox: false,
+      sceneModePicker: false,
+      selectionIndicator: false,
+      navigationHelpButton: false,
+    });
+
+    // 获取场景对象
+    const scene = viewer.scene;
+
+    // GLB 模型控制参数
+    const viewModel = {
+      modelFile: 'NoLod_0.glb',
+      showModel: true,
+      modelScale: 1.0,
+      modelHeading: 0.0,
+      modelPitch: 0.0,
+      modelRoll: 0.0,
+      modelLongitude: 116.3974,
+      modelLatitude: 39.9093,
+      modelHeight: 0.0
+    };
+
+    // 当前模型实体
+    let modelEntity = null;
+
+    // 加载 GLB 模型
+    function loadGLBModel() {
+      // 如果已有模型，先移除
+      if (modelEntity) {
+        viewer.entities.remove(modelEntity);
+        modelEntity = null;
+      }
+
+      // GLB 模型路径
+      const modelUrl = `/examples/glb/baimo/${viewModel.modelFile}`;
+      
+      // 创建模型实体
+      modelEntity = viewer.entities.add({
+        name: 'GLB模型',
+        position: Cesium.Cartesian3.fromDegrees(
+          viewModel.modelLongitude,
+          viewModel.modelLatitude,
+          viewModel.modelHeight
+        ),
+        model: {
+          uri: modelUrl,
+          maximumScale: 20000,
+          scale: viewModel.modelScale,
+          show: viewModel.showModel
+        },
+        orientation: Cesium.Transforms.headingPitchRollQuaternion(
+          Cesium.Cartesian3.fromDegrees(
+            viewModel.modelLongitude,
+            viewModel.modelLatitude,
+            viewModel.modelHeight
+          ),
+          new Cesium.HeadingPitchRoll(
+            Cesium.Math.toRadians(viewModel.modelHeading),
+            Cesium.Math.toRadians(viewModel.modelPitch),
+            Cesium.Math.toRadians(viewModel.modelRoll)
+          )
+        )
+      });
+
+        //   定位
+        viewer.zoomTo(modelEntity);
+
+      // 等待模型加载完成后缩放到模型位置
+      modelEntity.model.readyPromise
+        .then(function(model) {
+          console.log('GLB 模型加载成功');
+          viewer.zoomTo(modelEntity);
+        })
+        .catch(function(error) {
+          console.error('GLB 模型加载失败:', error);
+        });
+      
+      // 应用初始设置
+      applyModelSettings();
+    }
+
+    // 应用模型设置
+    function applyModelSettings() {
+      if (modelEntity) {
+        modelEntity.show = viewModel.showModel;
+        
+        if (modelEntity.model) {
+          modelEntity.model.scale = viewModel.modelScale;
+          modelEntity.model.show = viewModel.showModel;
+        }
+        
+        // 更新位置
+        modelEntity.position = Cesium.Cartesian3.fromDegrees(
+          viewModel.modelLongitude,
+          viewModel.modelLatitude,
+          viewModel.modelHeight
+        );
+        
+        // 更新方向
+        modelEntity.orientation = Cesium.Transforms.headingPitchRollQuaternion(
+          Cesium.Cartesian3.fromDegrees(
+            viewModel.modelLongitude,
+            viewModel.modelLatitude,
+            viewModel.modelHeight
+          ),
+          new Cesium.HeadingPitchRoll(
+            Cesium.Math.toRadians(viewModel.modelHeading),
+            Cesium.Math.toRadians(viewModel.modelPitch),
+            Cesium.Math.toRadians(viewModel.modelRoll)
+          )
+        );
+      }
+    }
+
+    // 创建 dat.gui 控制面板
+    const gui = new dat.GUI({ autoPlace: true });
+    gui.domElement.style.position = 'absolute';
+    gui.domElement.style.top = '10px';
+    gui.domElement.style.left = '10px';
+    gui.domElement.style.zIndex = '1000';
+
+    // 添加模型文件选择器
+    gui.add(viewModel, 'modelFile', ['NoLod_0.glb', 'NoLod_1.glb', 'NoLod_2.glb'])
+      .name('模型文件')
+      .onChange(function(value) {
+        loadGLBModel();
+      });
+
+    // 添加显示开关
+    gui.add(viewModel, 'showModel')
+      .name('显示模型')
+      .onChange(function(value) {
+        applyModelSettings();
+      });
+
+    // 添加缩放控制器
+    gui.add(viewModel, 'modelScale', 0.1, 5.0)
+      .name('缩放')
+      .step(0.1)
+      .onChange(function(value) {
+        applyModelSettings();
+      });
+
+    // 添加位置控制器
+    gui.add(viewModel, 'modelLongitude', -180, 180)
+      .name('经度')
+      .step(0.0001)
+      .onChange(function(value) {
+        applyModelSettings();
+      });
+
+    gui.add(viewModel, 'modelLatitude', -90, 90)
+      .name('纬度')
+      .step(0.0001)
+      .onChange(function(value) {
+        applyModelSettings();
+      });
+
+    gui.add(viewModel, 'modelHeight', -1000, 10000)
+      .name('高度')
+      .step(10)
+      .onChange(function(value) {
+        applyModelSettings();
+      });
+
+    // 添加方向控制器
+    gui.add(viewModel, 'modelHeading', 0, 360)
+      .name('航向角')
+      .step(1)
+      .onChange(function(value) {
+        applyModelSettings();
+      });
+
+    gui.add(viewModel, 'modelPitch', -90, 90)
+      .name('俯仰角')
+      .step(1)
+      .onChange(function(value) {
+        applyModelSettings();
+      });
+
+    gui.add(viewModel, 'modelRoll', -180, 180)
+      .name('翻滚角')
+      .step(1)
+      .onChange(function(value) {
+        applyModelSettings();
+      });
+
+    // 添加重置按钮
+    const resetFunction = function() {
+      viewModel.showModel = true;
+      viewModel.modelScale = 1.0;
+      viewModel.modelHeading = 0.0;
+      viewModel.modelPitch = 0.0;
+      viewModel.modelRoll = 0.0;
+      viewModel.modelLongitude = 116.3974;
+      viewModel.modelLatitude = 39.9093;
+      viewModel.modelHeight = 0.0;
+      gui.updateDisplay();
+      applyModelSettings();
+    };
+    gui.add({ reset: resetFunction }, 'reset').name('重置');
+
+    // 加载 GLB 模型
+    loadGLBModel();
+  </script>
+</body>
+</html>
+

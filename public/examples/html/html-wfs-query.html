@@ -1,0 +1,767 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cesium WFS 查询示例</title>
+  <style>
+    body, html {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      font-family: Arial, sans-serif;
+      overflow: hidden;
+    }
+    
+    .cesium-container {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    .info-panel {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      background: rgba(42, 42, 42, 0.9);
+      color: white;
+      padding: 15px;
+      border-radius: 5px;
+      font-size: 12px;
+      z-index: 1000;
+      max-width: 300px;
+      max-height: 80vh;
+      overflow-y: auto;
+    }
+
+    .info-panel h3 {
+      margin: 0 0 10px 0;
+      font-size: 14px;
+      color: #4fc3f7;
+      border-bottom: 1px solid #555;
+      padding-bottom: 8px;
+    }
+
+    .info-panel .status {
+      margin: 5px 0;
+      padding: 5px;
+      border-radius: 3px;
+    }
+
+    .info-panel .loading {
+      color: #4CAF50;
+    }
+
+    .info-panel .error {
+      color: #f44336;
+    }
+
+    .info-panel .success {
+      color: #4CAF50;
+    }
+
+    .info-panel .info {
+      color: #aaa;
+    }
+
+    .info-panel .attributes {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid #555;
+      max-height: 400px;
+      overflow-y: auto;
+    }
+
+    .info-panel .attribute-item {
+      margin: 8px 0;
+      padding: 8px;
+      background: rgba(255, 255, 255, 0.1);
+      border-radius: 3px;
+      font-size: 11px;
+    }
+
+    .info-panel .attribute-item .feature-title {
+      font-weight: bold;
+      color: #4fc3f7;
+      margin-bottom: 5px;
+      padding-bottom: 5px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    }
+
+    .info-panel .attribute-item .attr-row {
+      margin: 3px 0;
+      display: flex;
+      justify-content: space-between;
+    }
+
+    .info-panel .attribute-item .attr-key {
+      color: #aaa;
+      margin-right: 10px;
+    }
+
+    .info-panel .attribute-item .attr-value {
+      color: #fff;
+      word-break: break-all;
+      text-align: right;
+      flex: 1;
+    }
+  </style>
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.135/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+  <script src="https://cdn.bootcdn.net/ajax/libs/dat-gui/0.7.9/dat.gui.min.js"></script>
+</head>
+<body>
+  <div id="cesiumContainer" class="cesium-container"></div>
+  <div class="info-panel">
+    <h3>WFS 查询</h3>
+    <div id="status" class="status info">选择查询模式</div>
+    <div id="attributes" class="attributes" style="display: none;"></div>
+  </div>
+  <script>
+    // 初始化 Cesium Viewer
+    const viewer = new Cesium.Viewer('cesiumContainer', {
+      geocoder: false,
+      homeButton: false,
+      infoBox: false,
+      sceneModePicker: false,
+      selectionIndicator: false,
+      navigationHelpButton: false,
+    });
+
+    // WFS 服务控制参数
+    const viewModel = {
+      wfsUrl: 'http://60.205.217.7:8080/geoserver/zdj-cs/ows',
+      layer: 'zdj-cs:cs-yhm',
+      queryMode: 'point', // 'point' 点选, 'bbox' 范围
+      strokeColor: '#FF0000',
+      strokeWidth: 3,
+      markerColor: '#FF0000',
+      fillColor: '#FF0000',
+      fillAlpha: 0.3,
+      clampToGround: true,
+      bufferDistance: 0.001, // 点选查询的缓冲距离（度）
+      // WMS 图层参数
+      wmsUrl: 'http://60.205.217.7:8080/geoserver/zdj-cs/wms',
+      wmsLayer: 'zdj-cs:cs-yhm',
+      showWMS: true,
+      wmsAlpha: 1.0
+    };
+
+    // 当前 WMS 图层
+    let currentWMSLayer = null;
+    // 当前数据源
+    let currentDataSource = null;
+    // 当前查询标记
+    let currentMarker = null;
+    // 当前绘制范围
+    let drawingEntity = null;
+    let drawingPositions = [];
+    let isDrawing = false;
+    let activeHandler = null;
+
+    // 更新状态
+    function updateStatus(message, type = 'info') {
+      const statusEl = document.getElementById('status');
+      statusEl.textContent = message;
+      statusEl.className = 'status ' + type;
+    }
+
+    // WFS 服务查询函数（无空间过滤）
+    async function wfsService(url, layer) {
+      try {
+        const params = new URLSearchParams({
+          service: 'WFS',
+          version: '1.0.0',
+          request: 'GetFeature',
+          typeName: layer,
+          outputFormat: 'application/json'
+        });
+
+        const response = await fetch(`${url}?${params.toString()}`);
+        if (!response.ok) {
+          throw new Error(`HTTP error! status: ${response.status}`);
+        }
+        const data = await response.json();
+        return data;
+      } catch (error) {
+        console.error('WFS 服务查询失败:', error);
+        throw error;
+      }
+    }
+
+    // WFS 服务查询函数（带 BBOX 过滤）
+    async function wfsServiceWithBBOX(url, layer, bbox) {
+      try {
+        const params = new URLSearchParams({
+          service: 'WFS',
+          version: '1.0.0',
+          request: 'GetFeature',
+          typeName: layer,
+          outputFormat: 'application/json',
+          bbox: `${bbox[0]},${bbox[1]},${bbox[2]},${bbox[3]},EPSG:4326`
+        });
+
+        const response = await fetch(`${url}?${params.toString()}`);
+        if (!response.ok) {
+          throw new Error(`HTTP error! status: ${response.status}`);
+        }
+        const data = await response.json();
+        return data;
+      } catch (error) {
+        console.error('WFS 服务查询失败:', error);
+        throw error;
+      }
+    }
+
+    // 点选查询
+    async function queryByPoint(lon, lat) {
+      updateStatus('正在查询...', 'loading');
+      
+      try {
+        // 移除现有数据源
+        if (currentDataSource) {
+          viewer.dataSources.remove(currentDataSource);
+          currentDataSource = null;
+        }
+
+        // 移除旧标记
+        if (currentMarker) {
+          viewer.entities.remove(currentMarker);
+        }
+
+        // 添加查询点标记
+        currentMarker = viewer.entities.add({
+          position: Cesium.Cartesian3.fromDegrees(lon, lat),
+          point: {
+            pixelSize: 15,
+            color: Cesium.Color.YELLOW,
+            outlineColor: Cesium.Color.RED,
+            outlineWidth: 3,
+            heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+            disableDepthTestDistance: Number.POSITIVE_INFINITY
+          },
+          label: {
+            text: '查询点',
+            font: '14px sans-serif',
+            fillColor: Cesium.Color.WHITE,
+            outlineColor: Cesium.Color.BLACK,
+            outlineWidth: 2,
+            style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+            verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+            pixelOffset: new Cesium.Cartesian2(0, -30),
+            heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+            disableDepthTestDistance: Number.POSITIVE_INFINITY
+          }
+        });
+
+        // 创建缓冲范围（用于查询）
+        const buffer = viewModel.bufferDistance;
+        const bbox = [
+          lon - buffer, // minX
+          lat - buffer, // minY
+          lon + buffer, // maxX
+          lat + buffer  // maxY
+        ];
+
+        // 查询 WFS 服务
+        const geoJsonData = await wfsServiceWithBBOX(viewModel.wfsUrl, viewModel.layer, bbox);
+
+        // 检查是否有数据
+        if (!geoJsonData.features || geoJsonData.features.length === 0) {
+          updateStatus('未查询到数据', 'error');
+          // 清除属性显示
+          const attributesEl = document.getElementById('attributes');
+          attributesEl.style.display = 'none';
+          return;
+        }
+
+        // 将颜色字符串转换为 Cesium.Color
+        const strokeColor = Cesium.Color.fromCssColorString(viewModel.strokeColor);
+        const markerColor = Cesium.Color.fromCssColorString(viewModel.markerColor);
+
+        // 加载 GeoJSON 数据
+        const dataSource = await Cesium.GeoJsonDataSource.load(geoJsonData, {
+          stroke: strokeColor,
+          strokeWidth: viewModel.strokeWidth,
+          markerColor: markerColor,
+          clampToGround: viewModel.clampToGround
+        });
+
+        // 添加到场景
+        viewer.dataSources.add(dataSource);
+        currentDataSource = dataSource;
+
+        // 缩放到数据范围
+        viewer.flyTo(dataSource);
+
+        updateStatus(`查询成功，找到 ${geoJsonData.features.length} 个要素`, 'success');
+        
+        // 显示属性信息
+        displayAttributes(geoJsonData);
+      } catch (error) {
+        updateStatus('查询失败: ' + error.message, 'error');
+        console.error('查询失败:', error);
+        // 清除属性显示
+        const attributesEl = document.getElementById('attributes');
+        attributesEl.style.display = 'none';
+      }
+    }
+
+    // 范围查询
+    async function queryByBBox(bbox) {
+      updateStatus('正在查询...', 'loading');
+      
+      try {
+        // 移除现有数据源
+        if (currentDataSource) {
+          viewer.dataSources.remove(currentDataSource);
+          currentDataSource = null;
+        }
+
+        // 查询 WFS 服务
+        const geoJsonData = await wfsServiceWithBBOX(viewModel.wfsUrl, viewModel.layer, bbox);
+
+        // 检查是否有数据
+        if (!geoJsonData.features || geoJsonData.features.length === 0) {
+          updateStatus('未查询到数据', 'error');
+          // 清除属性显示
+          const attributesEl = document.getElementById('attributes');
+          attributesEl.style.display = 'none';
+          return;
+        }
+
+        // 将颜色字符串转换为 Cesium.Color
+        const strokeColor = Cesium.Color.fromCssColorString(viewModel.strokeColor);
+        const markerColor = Cesium.Color.fromCssColorString(viewModel.markerColor);
+
+        // 加载 GeoJSON 数据
+        const dataSource = await Cesium.GeoJsonDataSource.load(geoJsonData, {
+          stroke: strokeColor,
+          strokeWidth: viewModel.strokeWidth,
+          markerColor: markerColor,
+          clampToGround: viewModel.clampToGround
+        });
+
+        // 添加到场景
+        viewer.dataSources.add(dataSource);
+        currentDataSource = dataSource;
+
+        // 缩放到数据范围
+        viewer.flyTo(dataSource);
+
+        updateStatus(`查询成功，找到 ${geoJsonData.features.length} 个要素`, 'success');
+        
+        // 显示属性信息
+        displayAttributes(geoJsonData);
+      } catch (error) {
+        updateStatus('查询失败: ' + error.message, 'error');
+        console.error('查询失败:', error);
+      }
+    }
+
+    // 清除绘制
+    function clearDrawing() {
+      if (drawingEntity) {
+        viewer.entities.remove(drawingEntity);
+        drawingEntity = null;
+      }
+      drawingPositions = [];
+      isDrawing = false;
+      if (activeHandler) {
+        activeHandler.destroy();
+        activeHandler = null;
+      }
+    }
+
+    // 显示属性信息
+    function displayAttributes(geoJsonData) {
+      const attributesEl = document.getElementById('attributes');
+      
+      if (!geoJsonData.features || geoJsonData.features.length === 0) {
+        attributesEl.style.display = 'none';
+        return;
+      }
+
+      attributesEl.style.display = 'block';
+      
+      let html = '';
+      
+      geoJsonData.features.forEach((feature, index) => {
+        html += `<div class="attribute-item">`;
+        html += `<div class="feature-title">要素 ${index + 1}</div>`;
+        
+        if (feature.properties) {
+          const props = feature.properties;
+          Object.keys(props).forEach(key => {
+            const value = props[key];
+            // 跳过几何相关的属性
+            if (key === 'geometry' || key === '_geometry') {
+              return;
+            }
+            
+            let displayValue = value;
+            if (value === null || value === undefined) {
+              displayValue = 'N/A';
+            } else if (typeof value === 'object') {
+              displayValue = JSON.stringify(value);
+            } else {
+              displayValue = String(value);
+            }
+            
+            html += `
+              <div class="attr-row">
+                <span class="attr-key">${key}:</span>
+                <span class="attr-value">${displayValue}</span>
+              </div>
+            `;
+          });
+        } else {
+          html += `<div class="attr-row"><span class="attr-value">无属性信息</span></div>`;
+        }
+        
+        html += `</div>`;
+      });
+      
+      attributesEl.innerHTML = html;
+    }
+
+    // 清除所有
+    function clearAll() {
+      clearDrawing();
+      if (currentDataSource) {
+        viewer.dataSources.remove(currentDataSource);
+        currentDataSource = null;
+      }
+      if (currentMarker) {
+        viewer.entities.remove(currentMarker);
+        currentMarker = null;
+      }
+      // 清除属性显示
+      const attributesEl = document.getElementById('attributes');
+      attributesEl.style.display = 'none';
+      attributesEl.innerHTML = '';
+      updateStatus('已清除', 'info');
+    }
+
+    // 开始绘制范围
+    function startDrawing() {
+      clearDrawing();
+      clearAll();
+      
+      isDrawing = true;
+      updateStatus('绘制中：点击地图添加点，双击完成绘制', 'info');
+
+      // 创建绘制处理器
+      activeHandler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+      
+      // 左键点击添加点
+      activeHandler.setInputAction(function(click) {
+        const cartesian = viewer.camera.pickEllipsoid(click.position, viewer.scene.globe.ellipsoid);
+        if (!cartesian) return;
+
+        drawingPositions.push(cartesian);
+
+        // 更新或创建绘制多边形
+        if (drawingEntity) {
+          viewer.entities.remove(drawingEntity);
+        }
+
+        if (drawingPositions.length >= 2) {
+          drawingEntity = viewer.entities.add({
+            polyline: {
+              positions: drawingPositions,
+              width: 2,
+              material: Cesium.Color.YELLOW,
+              clampToGround: true
+            }
+          });
+        }
+      }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+
+      // 双击完成绘制
+      activeHandler.setInputAction(function(click) {
+        if (drawingPositions.length < 3) {
+          updateStatus('至少需要3个点才能形成多边形', 'error');
+          return;
+        }
+
+        finishDrawing();
+      }, Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
+
+      // 鼠标移动预览
+      activeHandler.setInputAction(function(movement) {
+        if (drawingPositions.length === 0) return;
+        
+        const cartesian = viewer.camera.pickEllipsoid(movement.endPosition, viewer.scene.globe.ellipsoid);
+        if (!cartesian) return;
+
+        // 更新预览线
+        if (drawingEntity && drawingEntity.polyline) {
+          const previewPositions = [...drawingPositions, cartesian];
+          drawingEntity.polyline.positions = previewPositions;
+        }
+      }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
+    }
+
+    // 完成绘制并查询
+    function finishDrawing() {
+      if (drawingPositions.length < 3) {
+        updateStatus('至少需要3个点才能形成多边形', 'error');
+        return;
+      }
+
+      isDrawing = false;
+      if (activeHandler) {
+        activeHandler.destroy();
+        activeHandler = null;
+      }
+
+      // 确保闭合
+      const positions = [...drawingPositions];
+      if (!Cesium.Cartesian3.equals(positions[0], positions[positions.length - 1])) {
+        positions.push(positions[0]);
+      }
+
+      // 转换为地理坐标
+      const cartographics = positions.map(pos => 
+        Cesium.Cartographic.fromCartesian(pos)
+      );
+
+      // 计算 BBOX
+      const lons = cartographics.map(c => Cesium.Math.toDegrees(c.longitude));
+      const lats = cartographics.map(c => Cesium.Math.toDegrees(c.latitude));
+      
+      const bbox = [
+        Math.min(...lons), // minX
+        Math.min(...lats), // minY
+        Math.max(...lons), // maxX
+        Math.max(...lats)  // maxY
+      ];
+
+      // 更新绘制实体为填充多边形
+      if (drawingEntity) {
+        viewer.entities.remove(drawingEntity);
+      }
+
+      const fillColor = Cesium.Color.fromCssColorString(viewModel.fillColor);
+      drawingEntity = viewer.entities.add({
+        polygon: {
+          hierarchy: positions,
+          material: fillColor.withAlpha(viewModel.fillAlpha),
+          outline: true,
+          outlineColor: Cesium.Color.YELLOW,
+          outlineWidth: 2,
+          clampToGround: true
+        }
+      });
+
+      // 执行查询
+      queryByBBox(bbox);
+    }
+
+    // 点击地图查询（点选模式）
+    const clickHandler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+    clickHandler.setInputAction(function(click) {
+      if (viewModel.queryMode === 'point' && !isDrawing) {
+        const cartesian = viewer.camera.pickEllipsoid(click.position, viewer.scene.globe.ellipsoid);
+        if (!cartesian) return;
+
+        const cartographic = Cesium.Cartographic.fromCartesian(cartesian);
+        const lon = Cesium.Math.toDegrees(cartographic.longitude);
+        const lat = Cesium.Math.toDegrees(cartographic.latitude);
+
+        queryByPoint(lon, lat);
+      }
+    }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+
+    // 创建 dat.gui 控制面板
+    const gui = new dat.GUI({ autoPlace: true });
+    gui.domElement.style.position = 'absolute';
+    gui.domElement.style.top = '10px';
+    gui.domElement.style.left = '10px';
+    gui.domElement.style.zIndex = '1000';
+
+    // 添加 WFS URL 输入框
+    gui.add(viewModel, 'wfsUrl')
+      .name('WFS 服务地址');
+
+    // 添加图层名称输入框
+    gui.add(viewModel, 'layer')
+      .name('图层名称');
+
+    // 添加查询模式选择
+    gui.add(viewModel, 'queryMode', ['point', 'bbox'])
+      .name('查询模式')
+      .onChange(function(value) {
+        clearDrawing();
+        if (value === 'point') {
+          updateStatus('点选模式：点击地图查询', 'info');
+        } else {
+          updateStatus('范围模式：点击"开始绘制"按钮', 'info');
+        }
+      });
+
+    // 添加缓冲距离（点选模式）
+    gui.add(viewModel, 'bufferDistance', 0.0001, 0.01, 0.0001)
+      .name('缓冲距离(度)')
+      .onChange(function(value) {
+        console.log('缓冲距离已更新:', value);
+      });
+
+    // 添加开始绘制按钮（范围模式）
+    gui.add({ startDraw: startDrawing }, 'startDraw')
+      .name('开始绘制范围');
+
+    // 添加清除按钮
+    gui.add({ clear: clearAll }, 'clear')
+      .name('清除');
+
+    // WMS 图层相关函数
+    // 创建 WMS 图层
+    function createWMSLayer() {
+      try {
+        const wmsProvider = new Cesium.WebMapServiceImageryProvider({
+          url: viewModel.wmsUrl,
+          layers: viewModel.wmsLayer,
+          parameters: {
+            transparent: true,
+            format: 'image/png',
+            srs: 'EPSG:4326',
+            styles: ''
+          }
+        });
+
+        return wmsProvider;
+      } catch (error) {
+        console.error('创建 WMS 图层失败:', error);
+        return null;
+      }
+    }
+
+    // 初始化 WMS 图层
+    function initWMSLayer() {
+      // 移除现有图层
+      if (currentWMSLayer) {
+        viewer.imageryLayers.remove(currentWMSLayer);
+        currentWMSLayer = null;
+      }
+
+      if (viewModel.showWMS) {
+        const provider = createWMSLayer();
+        if (provider) {
+          currentWMSLayer = viewer.imageryLayers.addImageryProvider(provider);
+          applyWMSSettings();
+        }
+      }
+    }
+
+    // 应用 WMS 图层设置
+    function applyWMSSettings() {
+      if (currentWMSLayer) {
+        currentWMSLayer.show = viewModel.showWMS;
+        currentWMSLayer.alpha = viewModel.wmsAlpha;
+      }
+    }
+
+    // 重新加载 WMS 图层
+    function reloadWMSLayer() {
+      initWMSLayer();
+    }
+
+    // 添加 WMS 控制到 dat.gui
+    const wmsFolder = gui.addFolder('WMS 图层');
+    wmsFolder.add(viewModel, 'showWMS')
+      .name('显示 WMS')
+      .onChange(function(value) {
+        if (value) {
+          initWMSLayer();
+        } else {
+          if (currentWMSLayer) {
+            viewer.imageryLayers.remove(currentWMSLayer);
+            currentWMSLayer = null;
+          }
+        }
+      });
+    wmsFolder.add(viewModel, 'wmsUrl')
+      .name('WMS 服务地址')
+      .onChange(function(value) {
+        reloadWMSLayer();
+      });
+    wmsFolder.add(viewModel, 'wmsLayer')
+      .name('WMS 图层')
+      .onChange(function(value) {
+        reloadWMSLayer();
+      });
+    wmsFolder.add(viewModel, 'wmsAlpha', 0.0, 1.0)
+      .name('透明度')
+      .step(0.01)
+      .onChange(function(value) {
+        applyWMSSettings();
+      });
+    wmsFolder.open();
+
+    // 样式设置文件夹
+    const styleFolder = gui.addFolder('样式设置');
+    styleFolder.addColor(viewModel, 'strokeColor')
+      .name('边框颜色')
+      .onChange(function(value) {
+        if (currentDataSource) {
+          clearAll();
+        }
+      });
+    styleFolder.add(viewModel, 'strokeWidth', 1, 10)
+      .name('边框宽度')
+      .step(1)
+      .onChange(function(value) {
+        if (currentDataSource) {
+          clearAll();
+        }
+      });
+    styleFolder.addColor(viewModel, 'markerColor')
+      .name('标记颜色')
+      .onChange(function(value) {
+        if (currentDataSource) {
+          clearAll();
+        }
+      });
+    styleFolder.addColor(viewModel, 'fillColor')
+      .name('填充颜色')
+      .onChange(function(value) {
+        if (drawingEntity && drawingEntity.polygon) {
+          const fillColor = Cesium.Color.fromCssColorString(value);
+          drawingEntity.polygon.material = fillColor.withAlpha(viewModel.fillAlpha);
+        }
+      });
+    styleFolder.add(viewModel, 'fillAlpha', 0.0, 1.0)
+      .name('填充透明度')
+      .step(0.01)
+      .onChange(function(value) {
+        if (drawingEntity && drawingEntity.polygon) {
+          const fillColor = Cesium.Color.fromCssColorString(viewModel.fillColor);
+          drawingEntity.polygon.material = fillColor.withAlpha(value);
+        }
+      });
+    styleFolder.add(viewModel, 'clampToGround')
+      .name('贴地')
+      .onChange(function(value) {
+        if (currentDataSource) {
+          clearAll();
+        }
+      });
+
+    // 初始化 WMS 图层
+    initWMSLayer();
+
+    // 设置初始相机位置
+    viewer.camera.setView({
+      destination: Cesium.Cartesian3.fromDegrees(116.3974, 39.9093, 100000),
+      orientation: {
+        heading: Cesium.Math.toRadians(0.0),
+        pitch: Cesium.Math.toRadians(-45.0),
+        roll: 0.0
+      }
+    });
+  </script>
+</body>
+</html>
+
